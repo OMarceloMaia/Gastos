@@ -56,15 +56,15 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 
 ## Umbrel
 
-1. Replace `SEU_USUARIO` in the files under `deploy/umbrel`.
-2. Publish the image by pushing a tag, such as `v0.1.0`. GitHub Actions builds it for amd64 and arm64.
-3. Copy the contents of `deploy/umbrel` to the root of its own repository and add that URL as a Community App Store.
+1. Publish the image by pushing a tag, such as `v0.1.0`. GitHub Actions builds it for amd64 and arm64.
+2. Update the version in the [Umbrel package](https://github.com/OMarceloMaia/umbrel-app-store), which has its own repository.
+3. Umbrel offers the update in the App Store.
 
 The image must be public on GitHub Packages so Umbrel can download it. It holds only the program, never your data.
 
 ## Phase 0 is done when
 
-- [ ] `gradlew test` passes
+- [x] `gradlew test` passes
 - [ ] The app creates an account, logs out and logs back in on the computer
 - [ ] The app installs on Umbrel and opens on a phone through Tailscale
 - [ ] The account survives an app update
