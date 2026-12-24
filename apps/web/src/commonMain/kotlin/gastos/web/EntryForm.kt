@@ -25,6 +25,7 @@ import gastos.contracts.PendingEntry
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
 import gastos.model.CalendarDate
+import gastos.model.CardCycle
 import gastos.model.Money
 import gastos.model.Month
 
@@ -38,13 +39,13 @@ sealed interface FormMode {
 }
 
 /** What the form starts with. The names keep archived accounts and categories visible. */
-private class Initial(val input: EntryInput, val accountName: String, val categoryName: String)
+private class Initial(val input: EntryInput, val accountName: String, val categoryName: String, val onCard: Boolean)
 
 private fun FormMode.initial(): Initial? = when (this) {
     is FormMode.NewEntry, FormMode.NewRule -> null
-    is FormMode.EditEntry -> Initial(entry.toInput(), entry.accountName, entry.categoryName)
-    is FormMode.ConfirmPending -> Initial(pending.entry, pending.accountName, pending.categoryName)
-    is FormMode.EditRule -> Initial(rule.entry, rule.accountName, rule.categoryName)
+    is FormMode.EditEntry -> Initial(entry.toInput(), entry.accountName, entry.categoryName, entry.onCard)
+    is FormMode.ConfirmPending -> Initial(pending.entry, pending.accountName, pending.categoryName, pending.onCard)
+    is FormMode.EditRule -> Initial(rule.entry, rule.accountName, rule.categoryName, rule.onCard)
 }
 
 /** The first choice of the form. A transfer has a form of its own. */
@@ -96,6 +97,10 @@ fun EntryForm(
     }
     var categoryId by remember { mutableStateOf(initial?.input?.categoryId) }
     var accountId by remember { mutableStateOf(initial?.input?.accountId ?: options.accounts.firstOrNull()?.id) }
+    var installments by remember { mutableStateOf((initial?.input?.installments ?: 1).toString()) }
+    var paidInstallments by remember { mutableStateOf((initial?.input?.paidInstallments ?: 0).toString()) }
+    // Null follows the card days. Banks sometimes put a purchase on another statement, so it can be changed.
+    var chosenStatement by remember { mutableStateOf(initial?.input?.statementMonth?.let(Month::parse)) }
     var repeat by remember {
         mutableStateOf(
             when {
@@ -112,11 +117,17 @@ fun EntryForm(
         .withItem(initial?.let { Category(it.input.categoryId, it.input.kind, it.categoryName) }) { it.id }
         .filter { it.kind == kind }
 
+    val cycle = accounts.find { it.id == accountId }?.card?.let { CardCycle(it.closingDay, it.dueDay) }
+    // The days of an archived card are unknown here, but its purchases can still be edited.
+    val onCard = cycle != null || (initial?.onCard == true && accountId == initial.input.accountId)
+    val canSplit = onCard && !isRule && mode !is FormMode.ConfirmPending
+    val count = installments.toIntOrNull() ?: 0
+
     suspend fun send(input: EntryInput, month: Month) = when (mode) {
-        is FormMode.NewEntry -> if (repeat == Repeat.NEVER) {
+        is FormMode.NewEntry -> if (repeat == Repeat.NEVER || input.installments > 1) {
             api.saveEntry(spaceId, newEntryId, input)
         } else {
-            api.saveRecurring(spaceId, newRuleId, RecurringInput(input, repeat.months))
+            api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), repeat.months))
             api.confirmRecurring(spaceId, newRuleId, month, ConfirmInput(newEntryId, input))
         }
         is FormMode.EditEntry -> api.saveEntry(spaceId, mode.entry.id, input)
@@ -136,8 +147,15 @@ fun EntryForm(
             day == null -> runner.error = "Informe a data no formato dia/mês/ano"
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
+            canSplit && count < 1 -> runner.error = "Informe em quantas parcelas foi a compra"
             else -> runner.run {
-                send(EntryInput(kind, money.cents, description, day.iso, account, category), day.month)
+                val input = EntryInput(
+                    kind, money.cents, description, day.iso, account, category,
+                    installments = if (canSplit) count else 1,
+                    paidInstallments = if (canSplit && count > 1) paidInstallments.toIntOrNull() ?: 0 else 0,
+                    statementMonth = chosenStatement?.iso.takeIf { onCard && !isRule },
+                )
+                send(input, day.month)
                 onDone()
             }
         }
@@ -183,12 +201,39 @@ fun EntryForm(
     if (!isRule) {
         RecentDays(platform.today(), date) { date = it }
     }
-    if (isRule || mode is FormMode.NewEntry) {
+    Text("Conta ou cartão", style = MaterialTheme.typography.titleSmall)
+    Choices(accounts, accounts.find { it.id == accountId }, { it.name }) {
+        if (it.id != accountId) chosenStatement = null
+        accountId = it.id
+    }
+    if (canSplit) {
+        Field("Parcelas", installments, keyboard = KeyboardType.Number) { installments = it.filter(Char::isDigit).take(2) }
+        val money = Money.parse(amount)
+        if (count > 1) {
+            if (money != null && money.cents >= count && count <= 48) {
+                Text("${count}x de ${money.split(count).first().format()}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Field("Parcelas pagas antes de usar este app", paidInstallments, keyboard = KeyboardType.Number) {
+                paidInstallments = it.filter(Char::isDigit).take(2)
+            }
+        }
+    }
+    val purchaseDate = CalendarDate.parseTyped(date)
+    if (cycle != null && !isRule && purchaseDate != null) {
+        val expected = cycle.statementFor(purchaseDate)
+        val selected = chosenStatement ?: expected
+        Text(
+            if (canSplit && count > 1) "Primeira parcela na fatura de" else "Entra na fatura de",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Choices(listOf(expected.previous(), expected, expected.next()).withItem(selected) { it.iso }, selected, { it.label }) {
+            chosenStatement = it.takeIf { month -> month != expected }
+        }
+    }
+    if (isRule || mode is FormMode.NewEntry && !(canSplit && count > 1)) {
         Text("Repetição", style = MaterialTheme.typography.titleSmall)
         Choices(if (isRule) Repeat.entries - Repeat.NEVER else Repeat.entries, repeat, { it.label }) { repeat = it }
     }
-    Text("Conta", style = MaterialTheme.typography.titleSmall)
-    Choices(accounts, accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
 
     SubmitButton(if (mode is FormMode.ConfirmPending) "Confirmar" else "Salvar", runner, onClick = save)
 

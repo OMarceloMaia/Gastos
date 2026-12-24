@@ -88,6 +88,23 @@ class ApplicationTest {
             client.get("/api/ledger/$space/balances?date=2026-12-24") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
             "\"balanceCents\":97500",
         )
+
+        val card = "7d444840-9dc0-11d1-b245-5ffdce74fad6"
+        assertEquals(HttpStatusCode.NoContent, put("$accounts/$card", """{"name":"Cartão","card":{"closingDay":3,"dueDay":10}}"""))
+        val split = """{"kind":"EXPENSE","amountCents":10000,"description":"","date":"2026-12-24","accountId":"$card","categoryId":"${ids[2]}","installments":2}"""
+        assertEquals(HttpStatusCode.NoContent, put("/api/ledger/$space/entries/7d444840-9dc0-11d1-b245-5ffdce74fad7", split))
+        assertContains(
+            client.get("/api/ledger/$space/cards/$card/statements/2027-01") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"totalCents\":5000",
+        )
+        assertContains(
+            client.get("/api/ledger/$space/cards?from=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"month\":\"2027-02\"",
+        )
+        assertContains(
+            client.get("/api/ledger/$space/entries?month=2026-12&cards=purchase") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"expenseCents\":16990",
+        )
         assertContains(
             client.get("/api/ledger/$space/entries?month=2027-02") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
             "2027-02-05",

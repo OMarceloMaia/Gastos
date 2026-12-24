@@ -3,6 +3,8 @@ package gastos.ledger
 import gastos.contracts.Account
 import gastos.contracts.AccountInput
 import gastos.contracts.Category
+import gastos.contracts.CardDays
+import gastos.contracts.CardView
 import gastos.contracts.CategoryInput
 import gastos.contracts.CategoryTotal
 import gastos.contracts.EntryInput
@@ -27,8 +29,12 @@ class LedgerService(private val database: Database) {
         c.createDefaults(spaceId)
         LedgerOptions(
             accounts = c.query(
-                "SELECT id, name FROM account WHERE space_id = ? AND archived_at IS NULL ORDER BY position, name", spaceId,
-            ) { Account(it.getString(1), it.getString(2)) },
+                """
+                SELECT id, name, closing_day, due_day FROM account
+                WHERE space_id = ? AND archived_at IS NULL ORDER BY closing_day IS NOT NULL, position, name
+                """,
+                spaceId,
+            ) { it.toAccount() },
             categories = c.query(
                 "SELECT id, kind, name FROM category WHERE space_id = ? AND archived_at IS NULL ORDER BY position, name", spaceId,
             ) { Category(it.getString(1), EntryKind.valueOf(it.getString(2)), it.getString(3)) },
@@ -38,11 +44,21 @@ class LedgerService(private val database: Database) {
     suspend fun saveAccount(spaceId: String, id: String, input: AccountInput) {
         val name = validName(input.name)
         requireUuid(id)
+        val days = input.card
+        if (days != null) requireValidDays(days)
         database.transaction { c ->
             c.requireFreeName("account", spaceId, id, name)
-            if (c.execute("UPDATE account SET name = ?, archived_at = NULL WHERE id = ? AND space_id = ?", name, id, spaceId) == 0) {
+            val updated = c.execute("UPDATE account SET name = ?, archived_at = NULL WHERE id = ? AND space_id = ?", name, id, spaceId)
+            if (updated == 0) {
                 c.requireUnusedId("account", id)
-                c.execute("INSERT INTO account (id, space_id, name, position) VALUES (?, ?, ?, 100)", id, spaceId, name)
+                c.execute(
+                    "INSERT INTO account (id, space_id, name, position, closing_day, due_day) VALUES (?, ?, ?, 100, ?, ?)",
+                    id, spaceId, name, days?.closingDay, days?.dueDay,
+                )
+            } else if (days != null) {
+                if (c.cardCycle(id) == null) throw ApiFailure(400, "Uma conta não pode virar cartão")
+                // Purchases already recorded stay on the statements they are in.
+                c.execute("UPDATE account SET closing_day = ?, due_day = ? WHERE id = ?", days.closingDay, days.dueDay, id)
             }
         }
     }
@@ -89,27 +105,29 @@ class LedgerService(private val database: Database) {
         if (deleted == 0) throw ApiFailure(404, "Lançamento não encontrado")
     }
 
-    suspend fun month(spaceId: String, month: Month): MonthView {
+    suspend fun month(spaceId: String, month: Month, cardView: CardView = CardView.STATEMENT): MonthView {
         val range = arrayOf(spaceId, month.iso, month.next().iso)
-        val (entries, pending, transfers) = database.transaction { c ->
-            Triple(
-                c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", *range),
-                c.pendingEntries(spaceId, month),
-                c.transfers("t.space_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?", *range),
+        return database.transaction { c ->
+            val entries = c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", *range)
+            val counted = when (cardView) {
+                CardView.PURCHASE -> entries.map { it to it.amountCents }
+                CardView.STATEMENT -> entries.filterNot { it.onCard }.map { it to it.amountCents } +
+                    c.statementItems("e.space_id = ? AND i.statement_month = ?", spaceId, month.iso).map { it.entry to it.amountCents }
+            }
+            val expenses = counted.filter { (entry, _) -> entry.kind == EntryKind.EXPENSE }
+            MonthView(
+                month = month.iso,
+                incomeCents = counted.filter { (entry, _) -> entry.kind == EntryKind.INCOME }.sumOf { it.second },
+                expenseCents = expenses.sumOf { it.second },
+                expensesByCategory = expenses.groupBy { (entry, _) -> entry.categoryId }
+                    .map { (id, items) -> CategoryTotal(id, items.first().first.categoryName, items.sumOf { it.second }) }
+                    .sortedByDescending { it.amountCents },
+                entries = entries,
+                pending = c.pendingEntries(spaceId, month),
+                transfers = c.transfers("t.space_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?", *range),
+                statements = c.statementsDue(spaceId, month),
             )
         }
-        val expenses = entries.filter { it.kind == EntryKind.EXPENSE }
-        return MonthView(
-            month = month.iso,
-            incomeCents = entries.filter { it.kind == EntryKind.INCOME }.sumOf { it.amountCents },
-            expenseCents = expenses.sumOf { it.amountCents },
-            expensesByCategory = expenses.groupBy { it.categoryId }
-                .map { (id, items) -> CategoryTotal(id, items.first().categoryName, items.sumOf { it.amountCents }) }
-                .sortedByDescending { it.amountCents },
-            entries = entries,
-            pending = pending,
-            transfers = transfers,
-        )
     }
 
     /**
@@ -188,6 +206,11 @@ class LedgerService(private val database: Database) {
             ) { it.getString(1) }
         }
         if (names.any { it.equals(name, ignoreCase = true) }) throw ApiFailure(409, "Já existe um item com este nome")
+    }
+
+    private fun requireValidDays(days: CardDays) {
+        if (days.closingDay !in 1..31 || days.dueDay !in 1..31) throw ApiFailure(400, "Use dias de 1 a 31")
+        if (days.closingDay == days.dueDay) throw ApiFailure(400, "Fechamento e vencimento precisam ser em dias diferentes")
     }
 
     private fun validName(name: String): String =

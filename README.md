@@ -10,6 +10,7 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
   The Android app is on hold. Automatic backups are still missing.
 - **Recurring entries:** rent, bills and subscriptions show up as pending every month or year until confirmed (0.3.0).
 - **Balances and transfers:** each account shows how much it has, and money can move between accounts (0.4.0).
+- **Credit cards:** installments, statements and payments (0.5.0).
 
 ## Running locally (Windows)
 
@@ -39,6 +40,8 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - A feature never imports the internal code of another one.
 - Each feature owns its tables. A released migration is never edited: add the next one.
 - A transfer is never an expense or an income, and it never leaves its space.
+- A credit card is an account with a closing day and a due day. A purchase is an entry on it, and its installments
+  belong to statements. A statement is named after the month in which it is due. Paying it is a transfer to the card.
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.
 

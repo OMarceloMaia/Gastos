@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import gastos.contracts.AccountBalance
+import gastos.contracts.CardView
 import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
@@ -47,6 +48,7 @@ import gastos.contracts.MonthView
 import gastos.contracts.PendingEntry
 import gastos.contracts.Space
 import gastos.contracts.SpaceKind
+import gastos.contracts.StatementSummary
 import gastos.contracts.Transfer
 import gastos.contracts.User
 import gastos.model.CalendarDate
@@ -61,6 +63,9 @@ private sealed interface Page {
     data class TransferPage(val transfer: Transfer?, val back: Page = MonthPage) : Page
     data object AccountsPage : Page
     data object RecurringPage : Page
+    data object CardsPage : Page
+    data class StatementPage(val cardId: String, val month: Month, val back: Page) : Page
+    data class PaymentPage(val payment: StatementPayment, val back: Page) : Page
     data object SettingsPage : Page
 }
 
@@ -71,6 +76,7 @@ private class Loaded(
     val options: LedgerOptions,
     val view: MonthView,
     val balances: List<AccountBalance>,
+    val cardView: CardView,
 )
 
 @Composable
@@ -82,6 +88,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
     var loaded by remember { mutableStateOf<Loaded?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
+    var cardView by remember { mutableStateOf(CardView.STATEMENT) }
     var page by remember { mutableStateOf<Page>(Page.MonthPage) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -94,7 +101,11 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                 spaces = api.spaces()
             }
             val space = spaceId ?: spaces.first().id
-            loaded = Loaded(space, month, api.options(space), api.month(space, month), api.balances(space, platform.today()))
+            val chosenView = cardView
+            loaded = Loaded(
+                space, month, api.options(space), api.month(space, month, chosenView),
+                api.balances(space, platform.today()), chosenView,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -104,7 +115,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 
     val space = spaces.find { it.id == (spaceId ?: spaces.firstOrNull()?.id) }
     val current = loaded?.takeIf { it.spaceId == space?.id && it.month == month }
-    val goTo = { target: Page ->
+    val goTo: (Page) -> Unit = { target ->
         page = target
         refresh++
     }
@@ -167,6 +178,12 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         MonthContent(
                             view = current.view,
                             balances = current.balances,
+                            hasCards = current.options.accounts.any { it.card != null } || current.view.statements.isNotEmpty(),
+                            cardView = current.cardView,
+                            onCardView = {
+                                cardView = it
+                                refresh++
+                            },
                             users = if (space?.kind == SpaceKind.SHARED) users else emptyList(),
                             today = platform.today(),
                             canConfirm = !runner.running,
@@ -174,7 +191,13 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                             onOpenPending = { page = Page.FormPage(FormMode.ConfirmPending(it, month)) },
                             onConfirm = { confirmAsPlanned(it, current) },
                             onRecurring = { page = Page.RecurringPage },
-                            onOpenTransfer = { page = Page.TransferPage(it) },
+                            onOpenTransfer = {
+                                val payment = StatementPayment.of(it)
+                                page = if (payment != null) Page.PaymentPage(payment, Page.MonthPage) else Page.TransferPage(it)
+                            },
+                            onCards = { page = Page.CardsPage },
+                            onOpenStatement = { page = Page.StatementPage(it.cardId, month, Page.MonthPage) },
+                            onPayStatement = { page = Page.PaymentPage(StatementPayment.of(it), Page.MonthPage) },
                             onAccounts = { page = Page.AccountsPage },
                         )
                     } else if (loadError == null) {
@@ -220,6 +243,42 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         )
                     }
                 }
+                Page.CardsPage -> if (current != null) {
+                    PageColumn {
+                        CardsPage(
+                            api, platform, space?.name.orEmpty(), current.spaceId, refresh,
+                            onChanged = { refresh++ },
+                            onOpen = { cardId, statement -> page = Page.StatementPage(cardId, statement, Page.CardsPage) },
+                            onBack = { goTo(Page.MonthPage) },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                is Page.StatementPage -> if (current != null) {
+                    PageColumn {
+                        StatementPage(
+                            api, platform.today(), current.spaceId, shown.cardId, shown.month, refresh,
+                            onMonth = { page = shown.copy(month = it) },
+                            onOpenEntry = { page = Page.FormPage(FormMode.EditEntry(it), back = shown) },
+                            onPayment = { page = Page.PaymentPage(it, back = shown) },
+                            onBack = { goTo(shown.back) },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                is Page.PaymentPage -> if (current != null) {
+                    PageColumn {
+                        PaymentForm(
+                            api, platform, current.spaceId, current.options, shown.payment,
+                            onDone = { goTo(shown.back) },
+                            onUndoable = { message, undo ->
+                                goTo(shown.back)
+                                offerUndo(message, undo)
+                            },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
                 Page.RecurringPage -> if (current != null) {
                     PageColumn {
                         RecurringPage(
@@ -245,7 +304,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
     }
 }
 
-fun Entry.toInput() = EntryInput(kind, amountCents, description, date, accountId, categoryId)
+fun Entry.toInput() = EntryInput(
+    kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth,
+)
 
 @Composable
 private fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
@@ -266,7 +327,7 @@ private fun Header(spaces: List<Space>, selected: Space?, onSelect: (Space) -> U
 }
 
 @Composable
-private fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
+fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         TextButton(onClick = { onChange(month.previous()) }) { Text("Anterior") }
         Text(month.label, style = MaterialTheme.typography.titleMedium)
@@ -278,6 +339,9 @@ private fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
 private fun MonthContent(
     view: MonthView,
     balances: List<AccountBalance>,
+    hasCards: Boolean,
+    cardView: CardView,
+    onCardView: (CardView) -> Unit,
     users: List<HouseholdUser>,
     today: CalendarDate,
     canConfirm: Boolean,
@@ -287,6 +351,9 @@ private fun MonthContent(
     onRecurring: () -> Unit,
     onOpenTransfer: (Transfer) -> Unit,
     onAccounts: () -> Unit,
+    onCards: () -> Unit,
+    onOpenStatement: (StatementSummary) -> Unit,
+    onPayStatement: (StatementSummary) -> Unit,
 ) {
     Column {
         Text("Gastos no mês", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -297,8 +364,23 @@ private fun MonthContent(
         Total("Saldo do mês", view.incomeCents - view.expenseCents)
     }
 
+    if (hasCards) {
+        Choices(CardView.entries, cardView, { if (it == CardView.STATEMENT) "Por fatura" else "Por compra" }, onCardView)
+        Text(
+            if (cardView == CardView.STATEMENT) {
+                "No cartão, conta as parcelas das faturas que vencem neste mês."
+            } else {
+                "No cartão, conta o valor cheio das compras feitas neste mês."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+
     BalanceLine(balances, onAccounts)
-    PendingSection(view, today, canConfirm, onOpenPending, onConfirm, onRecurring)
+    PendingSection(
+        view, cardView, today, canConfirm, onOpenPending, onConfirm, onRecurring, onCards, onOpenStatement, onPayStatement,
+    )
 
     if (view.entries.isEmpty() && view.transfers.isEmpty()) {
         Text("Nenhum lançamento confirmado neste mês.", Modifier.padding(top = 12.dp, bottom = 88.dp))
@@ -361,29 +443,51 @@ private fun BalanceLine(balances: List<AccountBalance>, onAccounts: () -> Unit) 
 @Composable
 private fun PendingSection(
     view: MonthView,
+    cardView: CardView,
     today: CalendarDate,
     canConfirm: Boolean,
     onOpen: (PendingEntry) -> Unit,
     onConfirm: (PendingEntry) -> Unit,
     onRecurring: () -> Unit,
+    onCards: () -> Unit,
+    onOpenStatement: (StatementSummary) -> Unit,
+    onPayStatement: (StatementSummary) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text("Previstos", style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = onRecurring) { Text("Gerenciar recorrentes") }
+        Row {
+            TextButton(onClick = onRecurring) { Text("Recorrentes") }
+            TextButton(onClick = onCards) { Text("Cartões") }
+        }
     }
-    if (view.pending.isEmpty()) {
+    val statements = view.statements.filter { it.totalCents != 0L || it.paidCents != 0L }
+    if (view.pending.isEmpty() && statements.isEmpty()) {
         Text("Nada pendente neste mês.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
 
-    fun pendingTotal(kind: EntryKind) = view.pending.filter { it.entry.kind == kind }.sumOf { it.entry.amountCents }
-    val expenses = pendingTotal(EntryKind.EXPENSE)
-    val expectedBalance = view.incomeCents + pendingTotal(EntryKind.INCOME) - view.expenseCents - expenses
+    // What is still pending on a card is paid through a statement, so it does not leave the bank by itself.
+    val (pendingOnCards, pendingOnAccounts) = view.pending.partition { it.onCard }
+    fun List<PendingEntry>.total(kind: EntryKind) = filter { it.entry.kind == kind }.sumOf { it.entry.amountCents }
+    val toPay = pendingOnAccounts.total(EntryKind.EXPENSE) + statements.sumOf { it.remainingCents.coerceAtLeast(0) }
+    val counted = if (cardView == CardView.STATEMENT) pendingOnAccounts else pendingOnAccounts + pendingOnCards
+    val expectedBalance =
+        view.incomeCents + counted.total(EntryKind.INCOME) - view.expenseCents - counted.total(EntryKind.EXPENSE)
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(32.dp)) {
-        Total("Ainda a pagar", expenses)
+        Total("Ainda a pagar", toPay)
         Total("Saldo previsto", expectedBalance)
     }
     Column(Modifier.fillMaxWidth()) {
+        statements.forEach { statement ->
+            StatementRow(
+                title = "Fatura ${statement.cardName}",
+                statement = statement,
+                today = today,
+                onOpen = { onOpenStatement(statement) },
+                onPay = { onPayStatement(statement) },
+            )
+            HorizontalDivider()
+        }
         view.pending.forEach { pending ->
             PendingRow(pending, today, canConfirm, onOpen = { onOpen(pending) }, onConfirm = { onConfirm(pending) })
             HorizontalDivider()
@@ -421,7 +525,7 @@ private fun PendingRow(
 }
 
 @Composable
-private fun Total(label: String, cents: Long) {
+fun Total(label: String, cents: Long) {
     Column {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Text(Money(cents).format(), style = MaterialTheme.typography.titleMedium)
@@ -433,7 +537,11 @@ private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
     val sign = if (entry.kind == EntryKind.INCOME) "+" else ""
     LedgerRow(
         title = entry.description.ifEmpty { entry.categoryName },
-        details = listOfNotNull(entry.categoryName.takeIf { entry.description.isNotEmpty() }, entry.accountName, author),
+        details = listOfNotNull(
+            entry.categoryName.takeIf { entry.description.isNotEmpty() },
+            if (entry.installments > 1) "${entry.accountName} em ${entry.installments}x" else entry.accountName,
+            author,
+        ),
         amount = sign + Money(entry.amountCents).format(),
         onClick = onClick,
     )
@@ -442,7 +550,7 @@ private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
 @Composable
 private fun TransferRow(transfer: Transfer, author: String?, onClick: () -> Unit) {
     LedgerRow(
-        title = transfer.description.ifEmpty { "Transferência" },
+        title = transfer.description.ifEmpty { if (transfer.statementMonth != null) "Pagamento de fatura" else "Transferência" },
         details = listOfNotNull("De ${transfer.fromAccountName} para ${transfer.toAccountName}", author),
         amount = Money(transfer.amountCents).format(),
         onClick = onClick,
@@ -450,7 +558,7 @@ private fun TransferRow(transfer: Transfer, author: String?, onClick: () -> Unit
 }
 
 @Composable
-private fun LedgerRow(title: String, details: List<String>, amount: String, onClick: () -> Unit) {
+fun LedgerRow(title: String, details: List<String>, amount: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
         Arrangement.spacedBy(12.dp),

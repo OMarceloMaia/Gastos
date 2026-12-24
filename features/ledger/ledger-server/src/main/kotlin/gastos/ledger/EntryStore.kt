@@ -4,10 +4,14 @@ import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.model.CalendarDate
+import gastos.model.CardCycle
+import gastos.model.Money
+import gastos.model.Month
 import gastos.server.ApiFailure
 import gastos.server.execute
 import gastos.server.query
 import java.sql.Connection
+import java.sql.ResultSet
 import java.time.Instant
 
 // Entry rules shared by the services of this feature. Each function runs inside the caller's transaction.
@@ -23,6 +27,10 @@ internal fun requireUuid(id: String) {
 internal fun EntryInput.validated(): EntryInput {
     requireValidAmount(amountCents)
     requireValidDate(date)
+    if (installments !in 1..48) throw ApiFailure(400, "Use de 1 a 48 parcelas")
+    if (paidInstallments !in 0 until installments) throw ApiFailure(400, "As parcelas já pagas precisam ser menos que o total")
+    if (amountCents < installments) throw ApiFailure(400, "Valor baixo demais para tantas parcelas")
+    statementMonth?.let(::requireValidMonth)
     return copy(description = validDescription(description))
 }
 
@@ -32,6 +40,10 @@ internal fun requireValidAmount(cents: Long) {
 
 internal fun requireValidDate(date: String) {
     CalendarDate.parse(date)?.takeIf { it.month.year in 2000..2100 } ?: throw ApiFailure(400, "Data inválida")
+}
+
+internal fun requireValidMonth(month: String) {
+    Month.parse(month)?.takeIf { it.year in 2000..2105 } ?: throw ApiFailure(400, "Mês inválido")
 }
 
 internal fun validDescription(description: String): String =
@@ -54,51 +66,86 @@ internal fun Connection.requireUnusedId(table: String, id: String) {
     if (query("SELECT 1 FROM $table WHERE id = ?", id) { true }.isNotEmpty()) throw ApiFailure(409, "Identificador já usado")
 }
 
+/** The cycle of a credit card, or null for any other account. */
+internal fun Connection.cardCycle(accountId: String): CardCycle? =
+    query("SELECT closing_day, due_day FROM account WHERE id = ? AND closing_day IS NOT NULL", accountId) {
+        CardCycle(it.getInt(1), it.getInt(2))
+    }.firstOrNull()
+
 /** Expects an input that went through [validated]. */
 internal fun Connection.putEntry(spaceId: String, userId: String, id: String, input: EntryInput) {
     requireOwnAccountAndCategory(spaceId, input)
+    val cycle = cardCycle(input.accountId)
+    if (cycle == null && input.installments > 1) throw ApiFailure(400, "Só compras no cartão podem ser parceladas")
+    val firstStatement = cycle?.let {
+        input.statementMonth?.let(Month::parse) ?: it.statementFor(checkNotNull(CalendarDate.parse(input.date)))
+    }
+
     val now = Instant.now().toString()
     val updated = execute(
         """
-        UPDATE entry SET kind = ?, amount_cents = ?, description = ?, occurred_on = ?, account_id = ?,
-            category_id = ?, updated_at = ?, deleted_at = NULL
+        UPDATE entry SET kind = ?, amount_cents = ?, description = ?, occurred_on = ?, account_id = ?, category_id = ?,
+            installments = ?, paid_installments = ?, statement_month = ?, updated_at = ?, deleted_at = NULL
         WHERE id = ? AND space_id = ?
         """,
-        input.kind.name, input.amountCents, input.description, input.date, input.accountId, input.categoryId, now, id, spaceId,
+        input.kind.name, input.amountCents, input.description, input.date, input.accountId, input.categoryId,
+        input.installments, input.paidInstallments, firstStatement?.iso, now, id, spaceId,
     )
-    if (updated > 0) return
-    requireUnusedId("entry", id)
-    execute(
-        """
-        INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id,
-            category_id, created_by, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        id, spaceId, input.kind.name, input.amountCents, input.description, input.date, input.accountId,
-        input.categoryId, userId, now, now,
-    )
+    if (updated == 0) {
+        requireUnusedId("entry", id)
+        execute(
+            """
+            INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id, category_id,
+                installments, paid_installments, statement_month, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            id, spaceId, input.kind.name, input.amountCents, input.description, input.date, input.accountId, input.categoryId,
+            input.installments, input.paidInstallments, firstStatement?.iso, userId, now, now,
+        )
+    }
+
+    execute("DELETE FROM entry_installment WHERE entry_id = ?", id)
+    if (firstStatement == null) return
+    Money(input.amountCents).split(input.installments).forEachIndexed { index, amount ->
+        if (index < input.paidInstallments) return@forEachIndexed
+        execute(
+            "INSERT INTO entry_installment (entry_id, number, statement_month, amount_cents) VALUES (?, ?, ?, ?)",
+            id, index + 1, (firstStatement + index).iso, amount.cents,
+        )
+    }
 }
+
+internal const val ENTRY_COLUMNS = """
+    e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
+    e.category_id, c.name AS category_name, e.created_by, a.closing_day IS NOT NULL AS on_card,
+    e.installments, e.paid_installments, e.statement_month
+"""
+
+internal const val ENTRY_TABLES =
+    "entry e JOIN account a ON a.id = e.account_id JOIN category c ON c.id = e.category_id"
+
+internal fun ResultSet.toEntry() = Entry(
+    id = getString("id"),
+    kind = EntryKind.valueOf(getString("kind")),
+    amountCents = getLong("amount_cents"),
+    description = getString("description"),
+    date = getString("occurred_on"),
+    accountId = getString("account_id"),
+    accountName = getString("account_name"),
+    categoryId = getString("category_id"),
+    categoryName = getString("category_name"),
+    createdBy = getString("created_by"),
+    onCard = getInt("on_card") == 1,
+    installments = getInt("installments"),
+    paidInstallments = getInt("paid_installments"),
+    statementMonth = getString("statement_month"),
+)
 
 internal fun Connection.entries(where: String, vararg values: Any?): List<Entry> = query(
     """
-    SELECT e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
-        e.category_id, c.name AS category_name, e.created_by
-    FROM entry e JOIN account a ON a.id = e.account_id JOIN category c ON c.id = e.category_id
+    SELECT $ENTRY_COLUMNS FROM $ENTRY_TABLES
     WHERE e.deleted_at IS NULL AND $where
     ORDER BY e.occurred_on DESC, e.created_at DESC, e.id
     """,
     *values,
-) {
-    Entry(
-        id = it.getString("id"),
-        kind = EntryKind.valueOf(it.getString("kind")),
-        amountCents = it.getLong("amount_cents"),
-        description = it.getString("description"),
-        date = it.getString("occurred_on"),
-        accountId = it.getString("account_id"),
-        accountName = it.getString("account_name"),
-        categoryId = it.getString("category_id"),
-        categoryName = it.getString("category_name"),
-        createdBy = it.getString("created_by"),
-    )
-}
+) { it.toEntry() }

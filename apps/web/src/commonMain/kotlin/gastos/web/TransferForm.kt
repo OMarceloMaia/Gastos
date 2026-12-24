@@ -50,7 +50,7 @@ fun TransferForm(
     var toId by remember { mutableStateOf(transfer?.toAccountId) }
     val runner = rememberActionRunner(onSessionEnded)
 
-    val accounts = options.accounts
+    val accounts = options.accounts.filter { it.card == null }
         .withItem(transfer?.let { Account(it.fromAccountId, it.fromAccountName) }) { it.id }
         .withItem(transfer?.let { Account(it.toAccountId, it.toAccountName) }) { it.id }
 
@@ -115,4 +115,4 @@ fun TransferForm(
     }
 }
 
-private fun Transfer.toInput() = TransferInput(amountCents, description, date, fromAccountId, toAccountId)
+fun Transfer.toInput() = TransferInput(amountCents, description, date, fromAccountId, toAccountId, statementMonth)

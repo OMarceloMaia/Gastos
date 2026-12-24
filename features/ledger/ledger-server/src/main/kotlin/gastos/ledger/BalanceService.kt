@@ -17,14 +17,14 @@ import java.time.Instant
  */
 class BalanceService(private val database: Database) {
 
-    /** Balances at the end of the date. An archived account shows up only while it still holds money. */
+    /** Balances at the end of the date. Credit cards are left out, because they hold debts, not money. An archived account shows up only while it still holds money. */
     suspend fun balances(spaceId: String, date: String): List<AccountBalance> {
         requireValidDate(date)
         return database.transaction { c ->
             c.query(
                 """
                 SELECT id, name, archived_at IS NOT NULL, opening_balance_cents
-                FROM account WHERE space_id = ? ORDER BY archived_at IS NOT NULL, position, name
+                FROM account WHERE space_id = ? AND closing_day IS NULL ORDER BY archived_at IS NOT NULL, position, name
                 """,
                 spaceId,
             ) {
@@ -42,7 +42,7 @@ class BalanceService(private val database: Database) {
         if (input.balanceCents !in -MAX_CENTS..MAX_CENTS) throw ApiFailure(400, "Saldo inválido")
         val updated = database.transaction { c ->
             c.execute(
-                "UPDATE account SET opening_balance_cents = ? WHERE id = ? AND space_id = ?",
+                "UPDATE account SET opening_balance_cents = ? WHERE id = ? AND space_id = ? AND closing_day IS NULL",
                 input.balanceCents - c.movements(accountId, input.date), accountId, spaceId,
             )
         }
@@ -55,30 +55,36 @@ class BalanceService(private val database: Database) {
         requireValidAmount(input.amountCents)
         requireValidDate(input.date)
         val description = validDescription(input.description)
+        input.statementMonth?.let(::requireValidMonth)
         if (input.fromAccountId == input.toAccountId) throw ApiFailure(400, "Escolha duas contas diferentes")
 
         database.transaction { c ->
             c.requireOwnAccount(spaceId, input.fromAccountId)
             c.requireOwnAccount(spaceId, input.toAccountId)
+            if (c.cardCycle(input.fromAccountId) != null) throw ApiFailure(400, "Escolha uma conta, não um cartão, para o dinheiro sair")
+            val paysCard = c.cardCycle(input.toAccountId) != null
+            if (paysCard && input.statementMonth == null) throw ApiFailure(400, "Escolha a fatura que está sendo paga")
+            if (!paysCard && input.statementMonth != null) throw ApiFailure(400, "Só cartões têm fatura")
             val now = Instant.now().toString()
             val updated = c.execute(
                 """
                 UPDATE transfer SET amount_cents = ?, description = ?, occurred_on = ?, from_account_id = ?,
-                    to_account_id = ?, updated_at = ?, deleted_at = NULL
+                    to_account_id = ?, statement_month = ?, updated_at = ?, deleted_at = NULL
                 WHERE id = ? AND space_id = ?
                 """,
-                input.amountCents, description, input.date, input.fromAccountId, input.toAccountId, now, id, spaceId,
+                input.amountCents, description, input.date, input.fromAccountId, input.toAccountId, input.statementMonth,
+                now, id, spaceId,
             )
             if (updated == 0) {
                 c.requireUnusedId("transfer", id)
                 c.execute(
                     """
                     INSERT INTO transfer (id, space_id, amount_cents, description, occurred_on, from_account_id,
-                        to_account_id, created_by, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        to_account_id, statement_month, created_by, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     id, spaceId, input.amountCents, description, input.date, input.fromAccountId, input.toAccountId,
-                    userId, now, now,
+                    input.statementMonth, userId, now, now,
                 )
             }
         }
@@ -111,7 +117,7 @@ class BalanceService(private val database: Database) {
 internal fun Connection.transfers(where: String, vararg values: Any?): List<Transfer> = query(
     """
     SELECT t.id, t.amount_cents, t.description, t.occurred_on, t.from_account_id, f.name AS from_name,
-        t.to_account_id, d.name AS to_name, t.created_by
+        t.to_account_id, d.name AS to_name, t.created_by, t.statement_month
     FROM transfer t JOIN account f ON f.id = t.from_account_id JOIN account d ON d.id = t.to_account_id
     WHERE t.deleted_at IS NULL AND $where
     ORDER BY t.occurred_on DESC, t.created_at DESC, t.id
@@ -128,5 +134,6 @@ internal fun Connection.transfers(where: String, vararg values: Any?): List<Tran
         toAccountId = it.getString("to_account_id"),
         toAccountName = it.getString("to_name"),
         createdBy = it.getString("created_by"),
+        statementMonth = it.getString("statement_month"),
     )
 }

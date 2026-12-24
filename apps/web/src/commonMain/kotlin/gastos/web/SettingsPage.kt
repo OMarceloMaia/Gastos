@@ -49,7 +49,7 @@ fun SettingsPage(
 
     Section("Contas do espaço $spaceName")
     EditableNames(
-        items = options.accounts.map { it.id to it.name },
+        items = options.accounts.filter { it.card == null }.map { it.id to it.name },
         addLabel = "Nova conta",
         runner = runner,
         save = { id, name -> api.saveAccount(spaceId, id, AccountInput(name)); onChanged() },

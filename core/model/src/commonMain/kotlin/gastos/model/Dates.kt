@@ -21,6 +21,11 @@ data class Month(val year: Int, val number: Int) : Comparable<Month> {
     fun next() = if (number == 12) Month(year + 1, 1) else Month(year, number + 1)
     fun previous() = if (number == 1) Month(year - 1, 12) else Month(year, number - 1)
 
+    operator fun plus(months: Int): Month {
+        val index = year * 12 + number - 1 + months
+        return Month(index / 12, index % 12 + 1)
+    }
+
     /** Months from this one to the other. Negative when the other comes first. */
     fun monthsUntil(other: Month): Int = (other.year - year) * 12 + other.number - number
 

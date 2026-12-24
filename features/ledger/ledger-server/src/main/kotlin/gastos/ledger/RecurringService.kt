@@ -30,6 +30,7 @@ class RecurringService(private val database: Database) {
     suspend fun saveRule(spaceId: String, id: String, input: RecurringInput) {
         val entry = input.entry.validated()
         requireUuid(id)
+        if (entry.installments > 1) throw ApiFailure(400, "Uma recorrência não pode ser parcelada")
         if (input.intervalMonths !in 1..12) throw ApiFailure(400, "Repetição inválida")
         database.transaction { c ->
             c.requireOwnAccountAndCategory(spaceId, entry)
@@ -129,7 +130,7 @@ internal fun Connection.pendingEntries(spaceId: String, month: Month): List<Pend
     spaceId, month.iso, month.iso,
 ).filter { it.isDueIn(month) }.map { rule ->
     val due = month.day(rule.firstDue().day)
-    PendingEntry(rule.id, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName)
+    PendingEntry(rule.id, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName, rule.onCard)
 }.sortedBy { it.entry.date }
 
 private fun RecurringRule.firstDue(): CalendarDate = checkNotNull(CalendarDate.parse(entry.date))
@@ -142,7 +143,7 @@ private fun RecurringRule.isDueIn(month: Month): Boolean {
 private fun Connection.rules(where: String, vararg values: Any?): List<RecurringRule> = query(
     """
     SELECT r.id, r.kind, r.amount_cents, r.description, r.first_due_on, r.interval_months,
-        r.account_id, a.name AS account_name, r.category_id, c.name AS category_name
+        r.account_id, a.name AS account_name, r.category_id, c.name AS category_name, a.closing_day IS NOT NULL AS on_card
     FROM recurring_rule r JOIN account a ON a.id = r.account_id JOIN category c ON c.id = r.category_id
     WHERE $where
     ORDER BY r.kind, substr(r.first_due_on, 9), r.description
@@ -162,5 +163,6 @@ private fun Connection.rules(where: String, vararg values: Any?): List<Recurring
         intervalMonths = it.getInt("interval_months"),
         accountName = it.getString("account_name"),
         categoryName = it.getString("category_name"),
+        onCard = it.getInt("on_card") == 1,
     )
 }

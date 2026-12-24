@@ -1,5 +1,6 @@
 package gastos.ledger
 
+import gastos.contracts.CardView
 import gastos.model.Month
 import gastos.server.ApiFailure
 import gastos.server.Migration
@@ -115,12 +116,33 @@ object LedgerFeature : ServerFeature {
             """,
             "CREATE INDEX transfer_by_month ON transfer (space_id, occurred_on)",
         ),
+        Migration(
+            4,
+            // Both days are null, except on a credit card.
+            "ALTER TABLE account ADD COLUMN closing_day INTEGER",
+            "ALTER TABLE account ADD COLUMN due_day INTEGER",
+            "ALTER TABLE entry ADD COLUMN installments INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE entry ADD COLUMN paid_installments INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE entry ADD COLUMN statement_month TEXT",
+            "ALTER TABLE transfer ADD COLUMN statement_month TEXT",
+            """
+            CREATE TABLE entry_installment (
+                entry_id TEXT NOT NULL REFERENCES entry(id),
+                number INTEGER NOT NULL,
+                statement_month TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                PRIMARY KEY (entry_id, number)
+            )
+            """,
+            "CREATE INDEX installment_by_statement ON entry_installment (statement_month)",
+        ),
     )
 
     override fun Route.routes(context: ServerContext) {
         val service = LedgerService(context.database)
         val recurring = RecurringService(context.database)
         val balances = BalanceService(context.database)
+        val cards = CardService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
@@ -148,7 +170,8 @@ object LedgerFeature : ServerFeature {
 
             get("/entries") {
                 val space = call.space()
-                call.respond(service.month(space, monthOf(call.request.queryParameters["month"])))
+                val view = if (call.request.queryParameters["cards"] == "purchase") CardView.PURCHASE else CardView.STATEMENT
+                call.respond(service.month(space, monthOf(call.request.queryParameters["month"]), view))
             }
             put("/entries/{id}") {
                 val user = call.requireUser(context)
@@ -159,6 +182,13 @@ object LedgerFeature : ServerFeature {
             delete("/entries/{id}") {
                 service.deleteEntry(call.space(), call.itemId())
                 call.respond(HttpStatusCode.NoContent)
+            }
+
+            get("/cards") {
+                call.respond(cards.overview(call.space(), monthOf(call.request.queryParameters["from"])))
+            }
+            get("/cards/{id}/statements/{month}") {
+                call.respond(cards.statement(call.space(), call.itemId(), monthOf(call.parameters["month"])))
             }
 
             get("/balances") {

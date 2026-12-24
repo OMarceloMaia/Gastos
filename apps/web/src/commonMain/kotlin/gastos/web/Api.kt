@@ -4,6 +4,8 @@ import gastos.contracts.AccountBalance
 import gastos.contracts.AccountInput
 import gastos.contracts.ApiError
 import gastos.contracts.BalanceInput
+import gastos.contracts.CardOverview
+import gastos.contracts.CardView
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
@@ -16,6 +18,7 @@ import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
 import gastos.contracts.SetupRequest
 import gastos.contracts.Space
+import gastos.contracts.StatementView
 import gastos.contracts.SystemStatus
 import gastos.contracts.TransferInput
 import gastos.contracts.User
@@ -68,8 +71,17 @@ class Api(private val baseUrl: String) {
 
     suspend fun options(spaceId: String): LedgerOptions = http.get("$baseUrl/api/ledger/$spaceId/options").orThrow().body()
 
-    suspend fun month(spaceId: String, month: Month): MonthView =
-        http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}").orThrow().body()
+    suspend fun month(spaceId: String, month: Month, cardView: CardView): MonthView {
+        val cards = if (cardView == CardView.PURCHASE) "purchase" else "statement"
+        return http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}&cards=$cards").orThrow().body()
+    }
+
+    /** The cards with their statements from the given month on, plus older ones that were not fully paid. */
+    suspend fun cards(spaceId: String, from: Month): List<CardOverview> =
+        http.get("$baseUrl/api/ledger/$spaceId/cards?from=${from.iso}").orThrow().body()
+
+    suspend fun statement(spaceId: String, cardId: String, month: Month): StatementView =
+        http.get("$baseUrl/api/ledger/$spaceId/cards/$cardId/statements/${month.iso}").orThrow().body()
 
     suspend fun saveEntry(spaceId: String, id: String, entry: EntryInput) = putJson("/api/ledger/$spaceId/entries/$id", entry)
 
