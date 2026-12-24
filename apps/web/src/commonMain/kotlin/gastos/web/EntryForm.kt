@@ -30,7 +30,7 @@ import gastos.model.Month
 
 /** The same form serves everything that has an amount, a category, an account and a date. */
 sealed interface FormMode {
-    data object NewEntry : FormMode
+    data class NewEntry(val kind: EntryKind = EntryKind.EXPENSE) : FormMode
     data class EditEntry(val entry: Entry) : FormMode
     data class ConfirmPending(val pending: PendingEntry, val month: Month) : FormMode
     data object NewRule : FormMode
@@ -41,10 +41,17 @@ sealed interface FormMode {
 private class Initial(val input: EntryInput, val accountName: String, val categoryName: String)
 
 private fun FormMode.initial(): Initial? = when (this) {
-    FormMode.NewEntry, FormMode.NewRule -> null
+    is FormMode.NewEntry, FormMode.NewRule -> null
     is FormMode.EditEntry -> Initial(entry.toInput(), entry.accountName, entry.categoryName)
     is FormMode.ConfirmPending -> Initial(pending.entry, pending.accountName, pending.categoryName)
     is FormMode.EditRule -> Initial(rule.entry, rule.accountName, rule.categoryName)
+}
+
+/** The first choice of the form. A transfer has a form of its own. */
+enum class EntryType(val label: String) {
+    EXPENSE("Gasto"),
+    INCOME("Receita"),
+    TRANSFER("Transferência"),
 }
 
 private enum class Repeat(val label: String, val months: Int) {
@@ -70,6 +77,7 @@ fun EntryForm(
     onDone: () -> Unit,
     /** Leaves the form after an action that can be undone. */
     onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
+    onTransfer: () -> Unit,
     onSessionEnded: () -> Unit,
 ) {
     val initial = remember { mode.initial() }
@@ -78,7 +86,7 @@ fun EntryForm(
     val newEntryId = remember { newId() }
     val newRuleId = remember { newId() }
 
-    var kind by remember { mutableStateOf(initial?.input?.kind ?: EntryKind.EXPENSE) }
+    var kind by remember { mutableStateOf(initial?.input?.kind ?: (mode as? FormMode.NewEntry)?.kind ?: EntryKind.EXPENSE) }
     var amount by remember {
         mutableStateOf(initial?.let { Money(it.input.amountCents).format().removePrefix("R$ ") }.orEmpty())
     }
@@ -105,7 +113,7 @@ fun EntryForm(
         .filter { it.kind == kind }
 
     suspend fun send(input: EntryInput, month: Month) = when (mode) {
-        FormMode.NewEntry -> if (repeat == Repeat.NEVER) {
+        is FormMode.NewEntry -> if (repeat == Repeat.NEVER) {
             api.saveEntry(spaceId, newEntryId, input)
         } else {
             api.saveRecurring(spaceId, newRuleId, RecurringInput(input, repeat.months))
@@ -138,7 +146,7 @@ fun EntryForm(
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Title(
             when (mode) {
-                FormMode.NewEntry -> "Novo lançamento"
+                is FormMode.NewEntry -> "Novo lançamento"
                 is FormMode.EditEntry -> "Editar lançamento"
                 is FormMode.ConfirmPending -> "Confirmar lançamento"
                 FormMode.NewRule -> "Nova recorrência"
@@ -153,9 +161,18 @@ fun EntryForm(
 
     // The kind of a pending entry comes from its rule.
     if (mode !is FormMode.ConfirmPending) {
-        Choices(EntryKind.entries, kind, { if (it == EntryKind.EXPENSE) "Gasto" else "Receita" }) {
-            if (it != kind) categoryId = null
-            kind = it
+        val types = if (mode is FormMode.NewEntry) EntryType.entries else EntryType.entries - EntryType.TRANSFER
+        Choices(types, if (kind == EntryKind.EXPENSE) EntryType.EXPENSE else EntryType.INCOME, { it.label }) {
+            val chosen = when (it) {
+                EntryType.EXPENSE -> EntryKind.EXPENSE
+                EntryType.INCOME -> EntryKind.INCOME
+                EntryType.TRANSFER -> null
+            }
+            if (chosen == null) onTransfer()
+            if (chosen != null && chosen != kind) {
+                categoryId = null
+                kind = chosen
+            }
         }
     }
     Field(if (isRule) "Valor previsto em reais" else "Valor em reais", amount, keyboard = KeyboardType.Decimal) { amount = it }
@@ -164,10 +181,7 @@ fun EntryForm(
     Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
     Field(if (isRule) "Primeiro vencimento" else "Data", date, onSubmit = save) { date = it }
     if (!isRule) {
-        val today = platform.today()
-        Choices(listOf(today, today.previousDay()), CalendarDate.parseTyped(date), { if (it == today) "Hoje" else "Ontem" }) {
-            date = it.format()
-        }
+        RecentDays(platform.today(), date) { date = it }
     }
     if (isRule || mode is FormMode.NewEntry) {
         Text("Repetição", style = MaterialTheme.typography.titleSmall)
@@ -200,16 +214,24 @@ fun EntryForm(
                 }
             }
         }
-        FormMode.NewEntry, FormMode.NewRule -> {}
+        is FormMode.NewEntry, FormMode.NewRule -> {}
     }
 }
 
 @Composable
-private fun SecondaryAction(text: String, runner: ActionRunner, action: suspend () -> Unit) {
+fun RecentDays(today: CalendarDate, typed: String, onSelect: (String) -> Unit) {
+    Choices(listOf(today, today.previousDay()), CalendarDate.parseTyped(typed), { if (it == today) "Hoje" else "Ontem" }) {
+        onSelect(it.format())
+    }
+}
+
+@Composable
+fun SecondaryAction(text: String, runner: ActionRunner, action: suspend () -> Unit) {
     TextButton(enabled = !runner.running, onClick = { runner.run(action) }) {
         Text(text, color = MaterialTheme.colorScheme.error)
     }
 }
 
-private fun <T> List<T>.withItem(item: T?, id: (T) -> String): List<T> =
+/** Keeps an archived account or category visible while editing something that uses it. */
+fun <T> List<T>.withItem(item: T?, id: (T) -> String): List<T> =
     if (item == null || any { id(it) == id(item) }) this else this + item

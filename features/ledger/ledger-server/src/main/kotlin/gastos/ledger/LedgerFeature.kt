@@ -93,11 +93,34 @@ object LedgerFeature : ServerFeature {
             """,
             "CREATE INDEX recurring_rule_by_space ON recurring_rule (space_id)",
         ),
+        Migration(
+            3,
+            // Null means that nobody told the balance yet.
+            "ALTER TABLE account ADD COLUMN opening_balance_cents INTEGER",
+            """
+            CREATE TABLE transfer (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                description TEXT NOT NULL,
+                occurred_on TEXT NOT NULL,
+                from_account_id TEXT NOT NULL REFERENCES account(id),
+                to_account_id TEXT NOT NULL REFERENCES account(id),
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                CHECK (from_account_id <> to_account_id)
+            )
+            """,
+            "CREATE INDEX transfer_by_month ON transfer (space_id, occurred_on)",
+        ),
     )
 
     override fun Route.routes(context: ServerContext) {
         val service = LedgerService(context.database)
         val recurring = RecurringService(context.database)
+        val balances = BalanceService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
@@ -135,6 +158,24 @@ object LedgerFeature : ServerFeature {
             }
             delete("/entries/{id}") {
                 service.deleteEntry(call.space(), call.itemId())
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            get("/balances") {
+                call.respond(balances.balances(call.space(), call.request.queryParameters["date"].orEmpty()))
+            }
+            put("/accounts/{id}/balance") {
+                balances.setBalance(call.space(), call.itemId(), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/transfers/{id}") {
+                val user = call.requireUser(context)
+                val space = call.requireSpace(context, user)
+                balances.saveTransfer(space, user.id, call.itemId(), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            delete("/transfers/{id}") {
+                balances.deleteTransfer(call.space(), call.itemId())
                 call.respond(HttpStatusCode.NoContent)
             }
 

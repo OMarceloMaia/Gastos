@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import gastos.contracts.AccountBalance
 import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
@@ -46,6 +47,7 @@ import gastos.contracts.MonthView
 import gastos.contracts.PendingEntry
 import gastos.contracts.Space
 import gastos.contracts.SpaceKind
+import gastos.contracts.Transfer
 import gastos.contracts.User
 import gastos.model.CalendarDate
 import gastos.model.Money
@@ -56,12 +58,20 @@ import kotlinx.coroutines.launch
 private sealed interface Page {
     data object MonthPage : Page
     data class FormPage(val mode: FormMode, val back: Page = MonthPage) : Page
+    data class TransferPage(val transfer: Transfer?, val back: Page = MonthPage) : Page
+    data object AccountsPage : Page
     data object RecurringPage : Page
     data object SettingsPage : Page
 }
 
 /** Everything the screen shows for one space and month. Loaded together, so it never mixes spaces. */
-private class Loaded(val spaceId: String, val month: Month, val options: LedgerOptions, val view: MonthView)
+private class Loaded(
+    val spaceId: String,
+    val month: Month,
+    val options: LedgerOptions,
+    val view: MonthView,
+    val balances: List<AccountBalance>,
+)
 
 @Composable
 fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Unit) {
@@ -84,7 +94,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                 spaces = api.spaces()
             }
             val space = spaceId ?: spaces.first().id
-            loaded = Loaded(space, month, api.options(space), api.month(space, month))
+            loaded = Loaded(space, month, api.options(space), api.month(space, month), api.balances(space, platform.today()))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -136,7 +146,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         floatingActionButton = {
             if (page == Page.MonthPage && current != null) {
                 ExtendedFloatingActionButton(
-                    onClick = { page = Page.FormPage(FormMode.NewEntry) },
+                    onClick = { page = Page.FormPage(FormMode.NewEntry()) },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ) { Text("Novo lançamento") }
@@ -156,6 +166,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         ErrorText(runner.error)
                         MonthContent(
                             view = current.view,
+                            balances = current.balances,
                             users = if (space?.kind == SpaceKind.SHARED) users else emptyList(),
                             today = platform.today(),
                             canConfirm = !runner.running,
@@ -163,6 +174,8 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                             onOpenPending = { page = Page.FormPage(FormMode.ConfirmPending(it, month)) },
                             onConfirm = { confirmAsPlanned(it, current) },
                             onRecurring = { page = Page.RecurringPage },
+                            onOpenTransfer = { page = Page.TransferPage(it) },
+                            onAccounts = { page = Page.AccountsPage },
                         )
                     } else if (loadError == null) {
                         CircularProgressIndicator()
@@ -177,6 +190,32 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 goTo(shown.back)
                                 offerUndo(message, undo)
                             },
+                            onTransfer = { page = Page.TransferPage(null) },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                is Page.TransferPage -> if (current != null) {
+                    PageColumn {
+                        TransferForm(
+                            api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.transfer,
+                            onDone = { goTo(shown.back) },
+                            onUndoable = { message, undo ->
+                                goTo(shown.back)
+                                offerUndo(message, undo)
+                            },
+                            onEntry = { page = Page.FormPage(FormMode.NewEntry(it)) },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                Page.AccountsPage -> if (current != null) {
+                    PageColumn {
+                        AccountsPage(
+                            api, platform, space?.name.orEmpty(), current.spaceId, current.balances,
+                            onChanged = { refresh++ },
+                            onTransfer = { page = Page.TransferPage(null, back = Page.AccountsPage) },
+                            onBack = { goTo(Page.MonthPage) },
                             onSessionEnded = onLoggedOut,
                         )
                     }
@@ -238,6 +277,7 @@ private fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
 @Composable
 private fun MonthContent(
     view: MonthView,
+    balances: List<AccountBalance>,
     users: List<HouseholdUser>,
     today: CalendarDate,
     canConfirm: Boolean,
@@ -245,6 +285,8 @@ private fun MonthContent(
     onOpenPending: (PendingEntry) -> Unit,
     onConfirm: (PendingEntry) -> Unit,
     onRecurring: () -> Unit,
+    onOpenTransfer: (Transfer) -> Unit,
+    onAccounts: () -> Unit,
 ) {
     Column {
         Text("Gastos no mês", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -255,9 +297,10 @@ private fun MonthContent(
         Total("Saldo do mês", view.incomeCents - view.expenseCents)
     }
 
+    BalanceLine(balances, onAccounts)
     PendingSection(view, today, canConfirm, onOpenPending, onConfirm, onRecurring)
 
-    if (view.entries.isEmpty()) {
+    if (view.entries.isEmpty() && view.transfers.isEmpty()) {
         Text("Nenhum lançamento confirmado neste mês.", Modifier.padding(top = 12.dp, bottom = 88.dp))
         return
     }
@@ -281,18 +324,37 @@ private fun MonthContent(
     Text("Lançamentos", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
     val names = users.associate { it.id to it.name }
     Column(Modifier.fillMaxWidth().padding(bottom = 88.dp)) {
-        view.entries.groupBy { it.date }.forEach { (date, entries) ->
+        val entriesByDate = view.entries.groupBy { it.date }
+        val transfersByDate = view.transfers.groupBy { it.date }
+        (entriesByDate.keys + transfersByDate.keys).sortedDescending().forEach { date ->
             Text(
                 CalendarDate.parse(date)?.format() ?: date,
                 Modifier.padding(top = 12.dp, bottom = 4.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            entries.forEach { entry ->
+            entriesByDate[date].orEmpty().forEach { entry ->
                 EntryRow(entry, names[entry.createdBy]) { onOpen(entry) }
                 HorizontalDivider()
             }
+            transfersByDate[date].orEmpty().forEach { transfer ->
+                TransferRow(transfer, names[transfer.createdBy]) { onOpenTransfer(transfer) }
+                HorizontalDivider()
+            }
         }
+    }
+}
+
+@Composable
+private fun BalanceLine(balances: List<AccountBalance>, onAccounts: () -> Unit) {
+    val known = balances.mapNotNull { it.balanceCents }
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        if (known.isEmpty()) {
+            Text("Saldo das contas ainda não informado", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Total("Nas contas hoje", known.sum())
+        }
+        TextButton(onClick = onAccounts) { Text(if (known.isEmpty()) "Informar" else "Ver contas") }
     }
 }
 
@@ -368,14 +430,34 @@ private fun Total(label: String, cents: Long) {
 
 @Composable
 private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
-    val details = listOfNotNull(entry.categoryName.takeIf { entry.description.isNotEmpty() }, entry.accountName, author)
+    val sign = if (entry.kind == EntryKind.INCOME) "+" else ""
+    LedgerRow(
+        title = entry.description.ifEmpty { entry.categoryName },
+        details = listOfNotNull(entry.categoryName.takeIf { entry.description.isNotEmpty() }, entry.accountName, author),
+        amount = sign + Money(entry.amountCents).format(),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun TransferRow(transfer: Transfer, author: String?, onClick: () -> Unit) {
+    LedgerRow(
+        title = transfer.description.ifEmpty { "Transferência" },
+        details = listOfNotNull("De ${transfer.fromAccountName} para ${transfer.toAccountName}", author),
+        amount = Money(transfer.amountCents).format(),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun LedgerRow(title: String, details: List<String>, amount: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(entry.description.ifEmpty { entry.categoryName }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 details.joinToString(" · "),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -384,7 +466,6 @@ private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val sign = if (entry.kind == EntryKind.INCOME) "+" else ""
-        Text(sign + Money(entry.amountCents).format(), fontWeight = FontWeight.Medium)
+        Text(amount, fontWeight = FontWeight.Medium)
     }
 }

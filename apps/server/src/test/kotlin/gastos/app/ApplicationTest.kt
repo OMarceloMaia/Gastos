@@ -79,6 +79,15 @@ class ApplicationTest {
         val december = client.get("/api/ledger/$space/entries?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText()
         assertContains(december, "\"expenseCents\":6990")
         assertContains(december, "\"pending\":[]")
+
+        val accounts = "/api/ledger/$space/accounts"
+        assertEquals(HttpStatusCode.NoContent, put("$accounts/${ids[0]}/balance", """{"balanceCents":100000,"date":"2026-12-24"}"""))
+        val transfer = """{"amountCents":2500,"description":"","date":"2026-12-24","fromAccountId":"${ids[0]}","toAccountId":"${ids[1]}"}"""
+        assertEquals(HttpStatusCode.NoContent, put("/api/ledger/$space/transfers/7d444840-9dc0-11d1-b245-5ffdce74fad5", transfer))
+        assertContains(
+            client.get("/api/ledger/$space/balances?date=2026-12-24") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"balanceCents\":97500",
+        )
         assertContains(
             client.get("/api/ledger/$space/entries?month=2027-02") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
             "2027-02-05",

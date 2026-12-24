@@ -49,6 +49,37 @@ data class Entry(
 @Serializable
 data class CategoryTotal(val categoryId: String, val name: String, val amountCents: Long)
 
+/** Money moved between two accounts of the same space. It is neither an expense nor an income. */
+@Serializable
+data class TransferInput(
+    val amountCents: Long,
+    val description: String,
+    val date: String,
+    val fromAccountId: String,
+    val toAccountId: String,
+)
+
+@Serializable
+data class Transfer(
+    val id: String,
+    val amountCents: Long,
+    val description: String,
+    val date: String,
+    val fromAccountId: String,
+    val fromAccountName: String,
+    val toAccountId: String,
+    val toAccountName: String,
+    val createdBy: String,
+)
+
+/** The balance is null until someone tells how much the account really has. */
+@Serializable
+data class AccountBalance(val id: String, val name: String, val archived: Boolean, val balanceCents: Long?)
+
+/** How much the account has at the end of the given date, as the bank shows it. It may be negative. */
+@Serializable
+data class BalanceInput(val balanceCents: Long, val date: String)
+
 /** Something that repeats every [intervalMonths] months. The date in [entry] is the first due date. */
 @Serializable
 data class RecurringInput(val entry: EntryInput, val intervalMonths: Int)
@@ -77,4 +108,5 @@ data class MonthView(
     val expensesByCategory: List<CategoryTotal>,
     val entries: List<Entry>,
     val pending: List<PendingEntry>,
+    val transfers: List<Transfer>,
 )

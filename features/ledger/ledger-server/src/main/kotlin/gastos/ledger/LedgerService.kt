@@ -18,6 +18,7 @@ import gastos.server.query
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
+import kotlin.math.abs
 
 /** Callers must check access to the space first. Every query here is still limited to that space. */
 class LedgerService(private val database: Database) {
@@ -89,9 +90,13 @@ class LedgerService(private val database: Database) {
     }
 
     suspend fun month(spaceId: String, month: Month): MonthView {
-        val (entries, pending) = database.transaction { c ->
-            c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", spaceId, month.iso, month.next().iso) to
-                c.pendingEntries(spaceId, month)
+        val range = arrayOf(spaceId, month.iso, month.next().iso)
+        val (entries, pending, transfers) = database.transaction { c ->
+            Triple(
+                c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", *range),
+                c.pendingEntries(spaceId, month),
+                c.transfers("t.space_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?", *range),
+            )
         }
         val expenses = entries.filter { it.kind == EntryKind.EXPENSE }
         return MonthView(
@@ -103,24 +108,44 @@ class LedgerService(private val database: Database) {
                 .sortedByDescending { it.amountCents },
             entries = entries,
             pending = pending,
+            transfers = transfers,
         )
     }
 
-    /** Opens directly in Excel in Portuguese: semicolons, decimal commas and a UTF-8 mark. */
+    /**
+     * Opens directly in Excel in Portuguese: semicolons, decimal commas and a UTF-8 mark.
+     * A transfer takes two rows, one leaving and one arriving, so the values always add up.
+     */
     suspend fun exportCsv(spaceId: String): String {
-        val entries = database.transaction { c -> c.entries("e.space_id = ?", spaceId) }.reversed()
-        val rows = entries.map { e ->
-            val sign = if (e.kind == EntryKind.EXPENSE) "-" else ""
-            listOf(
-                CalendarDate.parse(e.date)?.format() ?: e.date,
-                if (e.kind == EntryKind.EXPENSE) "Gasto" else "Receita",
-                csvText(e.description),
-                csvText(e.categoryName),
-                csvText(e.accountName),
-                "$sign${e.amountCents / 100},${(e.amountCents % 100).toString().padStart(2, '0')}",
-            ).joinToString(";")
+        val (entries, transfers) = database.transaction { c ->
+            c.entries("e.space_id = ?", spaceId) to c.transfers("t.space_id = ?", spaceId)
         }
+        val entryRows = entries.reversed().map { e ->
+            val isExpense = e.kind == EntryKind.EXPENSE
+            val cents = if (isExpense) -e.amountCents else e.amountCents
+            e.date to csvRow(e.date, if (isExpense) "Gasto" else "Receita", e.description, e.categoryName, e.accountName, cents)
+        }
+        val transferRows = transfers.reversed().flatMap { t ->
+            listOf(
+                t.date to csvRow(t.date, "Transferência", t.description, "", t.fromAccountName, -t.amountCents),
+                t.date to csvRow(t.date, "Transferência", t.description, "", t.toAccountName, t.amountCents),
+            )
+        }
+        val rows = (entryRows + transferRows).sortedBy { it.first }.map { it.second }
         return (listOf("\uFEFFData;Tipo;Descrição;Categoria;Conta;Valor") + rows).joinToString("\r\n", postfix = "\r\n")
+    }
+
+    private fun csvRow(date: String, type: String, description: String, category: String, account: String, cents: Long): String {
+        val sign = if (cents < 0) "-" else ""
+        val absolute = abs(cents)
+        return listOf(
+            CalendarDate.parse(date)?.format() ?: date,
+            type,
+            csvText(description),
+            csvText(category),
+            csvText(account),
+            "$sign${absolute / 100},${(absolute % 100).toString().padStart(2, '0')}",
+        ).joinToString(";")
     }
 
     /** The leading apostrophe stops a spreadsheet from running text that looks like a formula. */

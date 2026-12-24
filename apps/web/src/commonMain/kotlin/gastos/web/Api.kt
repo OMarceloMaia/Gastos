@@ -1,7 +1,9 @@
 package gastos.web
 
+import gastos.contracts.AccountBalance
 import gastos.contracts.AccountInput
 import gastos.contracts.ApiError
+import gastos.contracts.BalanceInput
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
@@ -15,7 +17,9 @@ import gastos.contracts.RecurringRule
 import gastos.contracts.SetupRequest
 import gastos.contracts.Space
 import gastos.contracts.SystemStatus
+import gastos.contracts.TransferInput
 import gastos.contracts.User
+import gastos.model.CalendarDate
 import gastos.model.Month
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -70,6 +74,17 @@ class Api(private val baseUrl: String) {
     suspend fun saveEntry(spaceId: String, id: String, entry: EntryInput) = putJson("/api/ledger/$spaceId/entries/$id", entry)
 
     suspend fun deleteEntry(spaceId: String, id: String) = delete("/api/ledger/$spaceId/entries/$id")
+
+    suspend fun balances(spaceId: String, date: CalendarDate): List<AccountBalance> =
+        http.get("$baseUrl/api/ledger/$spaceId/balances?date=${date.iso}").orThrow().body()
+
+    suspend fun setBalance(spaceId: String, accountId: String, balance: BalanceInput) =
+        putJson("/api/ledger/$spaceId/accounts/$accountId/balance", balance)
+
+    suspend fun saveTransfer(spaceId: String, id: String, transfer: TransferInput) =
+        putJson("/api/ledger/$spaceId/transfers/$id", transfer)
+
+    suspend fun deleteTransfer(spaceId: String, id: String) = delete("/api/ledger/$spaceId/transfers/$id")
 
     suspend fun recurringRules(spaceId: String): List<RecurringRule> =
         http.get("$baseUrl/api/ledger/$spaceId/recurring").orThrow().body()

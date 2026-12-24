@@ -12,7 +12,7 @@ import java.time.Instant
 
 // Entry rules shared by the services of this feature. Each function runs inside the caller's transaction.
 
-private const val MAX_CENTS = 99_999_999_999
+internal const val MAX_CENTS = 99_999_999_999
 private val UUID_FORMAT = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 internal fun requireUuid(id: String) {
@@ -21,17 +21,30 @@ internal fun requireUuid(id: String) {
 
 /** Checks everything that does not depend on the database. */
 internal fun EntryInput.validated(): EntryInput {
-    val text = description.trim()
-    if (amountCents !in 1..MAX_CENTS) throw ApiFailure(400, "Informe um valor maior que zero")
-    if (text.length > 120) throw ApiFailure(400, "A descrição pode ter até 120 caracteres")
+    requireValidAmount(amountCents)
+    requireValidDate(date)
+    return copy(description = validDescription(description))
+}
+
+internal fun requireValidAmount(cents: Long) {
+    if (cents !in 1..MAX_CENTS) throw ApiFailure(400, "Informe um valor maior que zero")
+}
+
+internal fun requireValidDate(date: String) {
     CalendarDate.parse(date)?.takeIf { it.month.year in 2000..2100 } ?: throw ApiFailure(400, "Data inválida")
-    return copy(description = text)
+}
+
+internal fun validDescription(description: String): String =
+    description.trim().takeIf { it.length <= 120 } ?: throw ApiFailure(400, "A descrição pode ter até 120 caracteres")
+
+internal fun Connection.requireOwnAccount(spaceId: String, accountId: String) {
+    if (query("SELECT 1 FROM account WHERE id = ? AND space_id = ?", accountId, spaceId) { true }.isEmpty()) {
+        throw ApiFailure(400, "Escolha uma conta deste espaço")
+    }
 }
 
 internal fun Connection.requireOwnAccountAndCategory(spaceId: String, input: EntryInput) {
-    if (query("SELECT 1 FROM account WHERE id = ? AND space_id = ?", input.accountId, spaceId) { true }.isEmpty()) {
-        throw ApiFailure(400, "Escolha uma conta deste espaço")
-    }
+    requireOwnAccount(spaceId, input.accountId)
     val kind = query("SELECT kind FROM category WHERE id = ? AND space_id = ?", input.categoryId, spaceId) { it.getString(1) }
     if (kind != listOf(input.kind.name)) throw ApiFailure(400, "Escolha uma categoria deste espaço")
 }
