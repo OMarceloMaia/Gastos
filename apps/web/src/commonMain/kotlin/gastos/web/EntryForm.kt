@@ -31,7 +31,13 @@ import gastos.model.Month
 
 /** The same form serves everything that has an amount, a category, an account and a date. */
 sealed interface FormMode {
-    data class NewEntry(val kind: EntryKind = EntryKind.EXPENSE) : FormMode
+    /** It may start with what was already typed in the quick entry. */
+    data class NewEntry(
+        val kind: EntryKind = EntryKind.EXPENSE,
+        val amount: String = "",
+        val categoryId: String? = null,
+        val accountId: String? = null,
+    ) : FormMode
     data class EditEntry(val entry: Entry) : FormMode
     data class ConfirmPending(val pending: PendingEntry, val month: Month) : FormMode
     data object NewRule : FormMode
@@ -82,21 +88,22 @@ fun EntryForm(
     onSessionEnded: () -> Unit,
 ) {
     val initial = remember { mode.initial() }
+    val started = mode as? FormMode.NewEntry
     val isRule = mode is FormMode.NewRule || mode is FormMode.EditRule
     // Kept across retries, so sending again after a lost connection does not create anything twice.
     val newEntryId = remember { newId() }
     val newRuleId = remember { newId() }
 
-    var kind by remember { mutableStateOf(initial?.input?.kind ?: (mode as? FormMode.NewEntry)?.kind ?: EntryKind.EXPENSE) }
+    var kind by remember { mutableStateOf(initial?.input?.kind ?: started?.kind ?: EntryKind.EXPENSE) }
     var amount by remember {
-        mutableStateOf(initial?.let { Money(it.input.amountCents).format().removePrefix("R$ ") }.orEmpty())
+        mutableStateOf(initial?.let { Money(it.input.amountCents).formatPlain() } ?: started?.amount.orEmpty())
     }
     var description by remember { mutableStateOf(initial?.input?.description.orEmpty()) }
     var date by remember {
         mutableStateOf((initial?.let { CalendarDate.parse(it.input.date) } ?: platform.today()).format())
     }
-    var categoryId by remember { mutableStateOf(initial?.input?.categoryId) }
-    var accountId by remember { mutableStateOf(initial?.input?.accountId ?: options.accounts.firstOrNull()?.id) }
+    var categoryId by remember { mutableStateOf(initial?.input?.categoryId ?: started?.categoryId) }
+    var accountId by remember { mutableStateOf(initial?.input?.accountId ?: started?.accountId ?: options.accounts.firstOrNull()?.id) }
     var installments by remember { mutableStateOf((initial?.input?.installments ?: 1).toString()) }
     var paidInstallments by remember { mutableStateOf((initial?.input?.paidInstallments ?: 0).toString()) }
     // Null follows the card days. Banks sometimes put a purchase on another statement, so it can be changed.

@@ -22,12 +22,21 @@ value class Money(val cents: Long) : Comparable<Money> {
     }
 
     /** Example: R$ 1.234,56 */
-    fun format(): String {
+    fun format(): String = (if (cents < 0) "-" else "") + "R$ " + Money(abs(cents)).formatPlain()
+
+    /** Example: 1.234,56 */
+    fun formatPlain(): String {
         val absolute = abs(cents)
-        val whole = (absolute / 100).toString().reversed().chunked(3).joinToString(".").reversed()
-        val fraction = (absolute % 100).toString().padStart(2, '0')
-        return (if (cents < 0) "-" else "") + "R$ $whole,$fraction"
+        return (if (cents < 0) "-" else "") + grouped(absolute / 100) + "," + (absolute % 100).toString().padStart(2, '0')
     }
+
+    /** Rounded to the nearest real, without the symbol. Example: 1.235 */
+    fun formatWhole(): String {
+        val whole = (abs(cents) + 50) / 100
+        return (if (cents < 0 && whole > 0) "-" else "") + grouped(whole)
+    }
+
+    private fun grouped(whole: Long) = whole.toString().reversed().chunked(3).joinToString(".").reversed()
 
     companion object {
         val ZERO = Money(0)

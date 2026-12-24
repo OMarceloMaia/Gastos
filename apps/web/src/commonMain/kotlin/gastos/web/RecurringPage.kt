@@ -79,7 +79,7 @@ private fun RuleRow(rule: RecurringRule, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(rule.entry.description.ifEmpty { rule.categoryName }, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${intervalLabel(rule.intervalMonths)}, dia $day · ${rule.accountName}",
+                "${intervalLabel(rule.intervalMonths)}, dia $day, ${rule.accountName}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,

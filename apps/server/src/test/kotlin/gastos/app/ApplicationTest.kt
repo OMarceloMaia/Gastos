@@ -110,6 +110,30 @@ class ApplicationTest {
             "2027-02-05",
         )
 
+        assertContains(
+            client.get("/api/ledger/$space/summary?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"expenseCents\":11990",
+        )
+        assertEquals(
+            HttpStatusCode.NoContent,
+            put("/api/ledger/$space/budget?from=2026-12", """{"limits":[{"categoryId":"${ids[2]}","limitCents":50000}]}"""),
+        )
+        for ((path, expected) in listOf(
+            "summary?month=2027-01" to "\"limitCents\":50000",
+            "budget?month=2026-12" to "\"limitCents\":50000",
+            "outlook?today=2026-12-24" to "\"month\":\"2027-12\"",
+        )) {
+            assertContains(client.get("/api/ledger/$space/$path") { header(HttpHeaders.Cookie, session) }.bodyAsText(), expected)
+        }
+        assertContains(
+            client.get("/api/ledger/$space/forecast?today=2026-12-24&days=30") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"balanceCents\":97500",
+        )
+        assertContains(
+            client.get("/api/ledger/$space/search?text=p%C3%A3o") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"amountCents\":1990",
+        )
+
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/ledger/$space/options").status)
         assertEquals(HttpStatusCode.NotFound, client.get("/api/ledger/other/options") { header(HttpHeaders.Cookie, session) }.status)
 

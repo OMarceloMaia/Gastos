@@ -29,6 +29,10 @@ class MoneyTest {
         assertEquals("R$ 999,00", Money(99900).format())
         assertEquals("R$ 1.234.567,89", Money(123456789).format())
         assertEquals("-R$ 1.000,00", Money(-100000).format())
+        assertEquals("-1.000,05", Money(-100005).formatPlain())
+        assertEquals("3.285", Money(328460).formatWhole())
+        assertEquals("-1", Money(-50).formatWhole())
+        assertEquals("0", Money(-49).formatWhole())
     }
 
     @Test

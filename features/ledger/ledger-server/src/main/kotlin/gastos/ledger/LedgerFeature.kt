@@ -1,6 +1,7 @@
 package gastos.ledger
 
 import gastos.contracts.CardView
+import gastos.model.CalendarDate
 import gastos.model.Month
 import gastos.server.ApiFailure
 import gastos.server.Migration
@@ -136,6 +137,27 @@ object LedgerFeature : ServerFeature {
             """,
             "CREATE INDEX installment_by_statement ON entry_installment (statement_month)",
         ),
+        Migration(
+            5,
+            // A budget is valid from its month until the next one. One with no limits means that there is no budget.
+            """
+            CREATE TABLE budget (
+                space_id TEXT NOT NULL,
+                from_month TEXT NOT NULL,
+                PRIMARY KEY (space_id, from_month)
+            )
+            """,
+            """
+            CREATE TABLE budget_limit (
+                space_id TEXT NOT NULL,
+                from_month TEXT NOT NULL,
+                category_id TEXT NOT NULL REFERENCES category(id),
+                limit_cents INTEGER NOT NULL CHECK (limit_cents > 0),
+                PRIMARY KEY (space_id, from_month, category_id),
+                FOREIGN KEY (space_id, from_month) REFERENCES budget(space_id, from_month) ON DELETE CASCADE
+            )
+            """,
+        ),
     )
 
     override fun Route.routes(context: ServerContext) {
@@ -143,9 +165,13 @@ object LedgerFeature : ServerFeature {
         val recurring = RecurringService(context.database)
         val balances = BalanceService(context.database)
         val cards = CardService(context.database)
+        val overview = OverviewService(context.database)
+        val outlook = OutlookService(context.database)
+        val budgets = BudgetService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
+        fun dateOf(text: String?): CalendarDate = CalendarDate.parse(text.orEmpty()) ?: throw ApiFailure(400, "Data inválida")
         fun monthOf(text: String?): Month = Month.parse(text.orEmpty()) ?: throw ApiFailure(400, "Mês inválido")
 
         route("/{spaceId}") {
@@ -183,6 +209,22 @@ object LedgerFeature : ServerFeature {
                 service.deleteEntry(call.space(), call.itemId())
                 call.respond(HttpStatusCode.NoContent)
             }
+
+            get("/summary") {
+                call.respond(overview.summary(call.space(), monthOf(call.request.queryParameters["month"])))
+            }
+            get("/outlook") { call.respond(outlook.outlook(call.space(), dateOf(call.request.queryParameters["today"]))) }
+            get("/budget") { call.respond(budgets.budget(call.space(), monthOf(call.request.queryParameters["month"]))) }
+            put("/budget") {
+                budgets.saveBudget(call.space(), monthOf(call.request.queryParameters["from"]), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/forecast") {
+                val today = dateOf(call.request.queryParameters["today"])
+                val days = call.request.queryParameters["days"]?.toIntOrNull()?.takeIf { it in 1..120 } ?: throw ApiFailure(400, "Período inválido")
+                call.respond(overview.forecast(call.space(), today, days))
+            }
+            get("/search") { call.respond(overview.search(call.space(), call.request.queryParameters["text"].orEmpty())) }
 
             get("/cards") {
                 call.respond(cards.overview(call.space(), monthOf(call.request.queryParameters["from"])))

@@ -100,19 +100,19 @@ class BalanceService(private val database: Database) {
         }
         if (deleted == 0) throw ApiFailure(404, "Transferência não encontrada")
     }
-
-    /** Everything that entered the account minus everything that left it, up to the end of the date. */
-    private fun Connection.movements(accountId: String, date: String): Long = query(
-        """
-        SELECT
-            (SELECT COALESCE(SUM(CASE kind WHEN 'INCOME' THEN amount_cents ELSE -amount_cents END), 0)
-                FROM entry WHERE account_id = ? AND occurred_on <= ? AND deleted_at IS NULL)
-            + (SELECT COALESCE(SUM(CASE WHEN to_account_id = ? THEN amount_cents ELSE -amount_cents END), 0)
-                FROM transfer WHERE (from_account_id = ? OR to_account_id = ?) AND occurred_on <= ? AND deleted_at IS NULL)
-        """,
-        accountId, date, accountId, accountId, accountId, date,
-    ) { it.getLong(1) }.single()
 }
+
+/** Everything that entered the account minus everything that left it, up to the end of the date. */
+internal fun Connection.movements(accountId: String, date: String): Long = query(
+    """
+    SELECT
+        (SELECT COALESCE(SUM(CASE kind WHEN 'INCOME' THEN amount_cents ELSE -amount_cents END), 0)
+            FROM entry WHERE account_id = ? AND occurred_on <= ? AND deleted_at IS NULL)
+        + (SELECT COALESCE(SUM(CASE WHEN to_account_id = ? THEN amount_cents ELSE -amount_cents END), 0)
+            FROM transfer WHERE (from_account_id = ? OR to_account_id = ?) AND occurred_on <= ? AND deleted_at IS NULL)
+    """,
+    accountId, date, accountId, accountId, accountId, date,
+) { it.getLong(1) }.single()
 
 internal fun Connection.transfers(where: String, vararg values: Any?): List<Transfer> = query(
     """

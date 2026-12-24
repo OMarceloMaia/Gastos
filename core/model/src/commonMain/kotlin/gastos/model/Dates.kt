@@ -9,7 +9,13 @@ data class Month(val year: Int, val number: Int) : Comparable<Month> {
     val iso: String get() = "${year.toString().padStart(4, '0')}-${number.toString().padStart(2, '0')}"
 
     /** Example: dezembro de 2026 */
-    val label: String get() = "${NAMES[number - 1]} de $year"
+    val label: String get() = "$name de $year"
+
+    /** Example: dezembro */
+    val name: String get() = NAMES[number - 1]
+
+    /** Example: dez */
+    val shortName: String get() = name.take(3)
 
     val length: Int
         get() = when (number) {
@@ -60,12 +66,42 @@ data class CalendarDate(val month: Month, val day: Int) : Comparable<CalendarDat
     fun format(): String =
         "${day.toString().padStart(2, '0')}/${month.number.toString().padStart(2, '0')}/${month.year}"
 
+    /** Example: 24 de dezembro */
+    val dayAndMonth: String get() = "$day de ${month.name}"
+
+    operator fun plus(days: Int): CalendarDate {
+        require(days >= 0) { "Only moves forward" }
+        var result = this
+        repeat(days) {
+            result = if (result.day < result.month.length) result.copy(day = result.day + 1) else result.month.next().day(1)
+        }
+        return result
+    }
+
+    /** Days from this date to a later one, or zero when it is not later. */
+    fun daysUntil(other: CalendarDate): Int {
+        if (other <= this) return 0
+        if (other.month == month) return other.day - day
+        var days = month.length - day
+        var next = month.next()
+        while (next < other.month) {
+            days += next.length
+            next = next.next()
+        }
+        return days + other.day
+    }
+
+    /** Sunday is 0 and Saturday is 6. */
+    val weekday: Int get() = (EPOCH_SUNDAY.daysUntil(this)) % 7
+
     override fun compareTo(other: CalendarDate) = compareValuesBy(this, other, CalendarDate::month, CalendarDate::day)
 
     fun previousDay(): CalendarDate =
         if (day > 1) copy(day = day - 1) else month.previous().let { CalendarDate(it, it.length) }
 
     companion object {
+        /** A Sunday long before anything recorded here. */
+        private val EPOCH_SUNDAY = CalendarDate(Month(1999, 1), 3)
         private val ISO = Regex("""(\d{4})-(\d{2})-(\d{2})""")
         private val TYPED = Regex("""(\d{1,2})/(\d{1,2})/(\d{4})""")
 

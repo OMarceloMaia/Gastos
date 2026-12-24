@@ -118,7 +118,8 @@ internal fun Connection.putEntry(spaceId: String, userId: String, id: String, in
 internal const val ENTRY_COLUMNS = """
     e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
     e.category_id, c.name AS category_name, e.created_by, a.closing_day IS NOT NULL AS on_card,
-    e.installments, e.paid_installments, e.statement_month
+    e.installments, e.paid_installments, e.statement_month,
+    EXISTS (SELECT 1 FROM recurring_occurrence o WHERE o.entry_id = e.id) AS is_recurring
 """
 
 internal const val ENTRY_TABLES =
@@ -139,6 +140,7 @@ internal fun ResultSet.toEntry() = Entry(
     installments = getInt("installments"),
     paidInstallments = getInt("paid_installments"),
     statementMonth = getString("statement_month"),
+    isRecurring = getInt("is_recurring") == 1,
 )
 
 internal fun Connection.entries(where: String, vararg values: Any?): List<Entry> = query(

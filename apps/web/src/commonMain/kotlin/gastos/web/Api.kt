@@ -4,21 +4,26 @@ import gastos.contracts.AccountBalance
 import gastos.contracts.AccountInput
 import gastos.contracts.ApiError
 import gastos.contracts.BalanceInput
+import gastos.contracts.BudgetInput
+import gastos.contracts.BudgetView
 import gastos.contracts.CardOverview
-import gastos.contracts.CardView
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
+import gastos.contracts.Entry
 import gastos.contracts.EntryInput
+import gastos.contracts.ForecastView
 import gastos.contracts.HouseholdUser
 import gastos.contracts.Invitation
 import gastos.contracts.LedgerOptions
 import gastos.contracts.LoginRequest
 import gastos.contracts.MonthView
+import gastos.contracts.OutlookView
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
 import gastos.contracts.SetupRequest
 import gastos.contracts.Space
 import gastos.contracts.StatementView
+import gastos.contracts.SummaryView
 import gastos.contracts.SystemStatus
 import gastos.contracts.TransferInput
 import gastos.contracts.User
@@ -29,6 +34,7 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -45,6 +51,9 @@ class Api(private val baseUrl: String) {
     private val http = HttpClient {
         install(ContentNegotiation) { json() }
     }
+
+    /** A file served next to the page, such as a font. */
+    suspend fun file(path: String): ByteArray = http.get("$baseUrl$path").orThrow().body()
 
     suspend fun status(): SystemStatus = http.get("$baseUrl/api/status").orThrow().body()
 
@@ -71,10 +80,28 @@ class Api(private val baseUrl: String) {
 
     suspend fun options(spaceId: String): LedgerOptions = http.get("$baseUrl/api/ledger/$spaceId/options").orThrow().body()
 
-    suspend fun month(spaceId: String, month: Month, cardView: CardView): MonthView {
-        val cards = if (cardView == CardView.PURCHASE) "purchase" else "statement"
-        return http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}&cards=$cards").orThrow().body()
-    }
+    suspend fun month(spaceId: String, month: Month): MonthView =
+        http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}").orThrow().body()
+
+    suspend fun summary(spaceId: String, month: Month): SummaryView =
+        http.get("$baseUrl/api/ledger/$spaceId/summary?month=${month.iso}").orThrow().body()
+
+    suspend fun forecast(spaceId: String, today: CalendarDate, days: Int): ForecastView =
+        http.get("$baseUrl/api/ledger/$spaceId/forecast?today=${today.iso}&days=$days").orThrow().body()
+
+    suspend fun outlook(spaceId: String, today: CalendarDate): OutlookView =
+        http.get("$baseUrl/api/ledger/$spaceId/outlook?today=${today.iso}").orThrow().body()
+
+    suspend fun budget(spaceId: String, month: Month): BudgetView =
+        http.get("$baseUrl/api/ledger/$spaceId/budget?month=${month.iso}").orThrow().body()
+
+    /** Replaces the limits from the month on. */
+    suspend fun saveBudget(spaceId: String, from: Month, budget: BudgetInput) =
+        putJson("/api/ledger/$spaceId/budget?from=${from.iso}", budget)
+
+    /** Looks at every month. The most recent entries come first. */
+    suspend fun search(spaceId: String, text: String): List<Entry> =
+        http.get("$baseUrl/api/ledger/$spaceId/search") { parameter("text", text) }.orThrow().body()
 
     /** The cards with their statements from the given month on, plus older ones that were not fully paid. */
     suspend fun cards(spaceId: String, from: Month): List<CardOverview> =

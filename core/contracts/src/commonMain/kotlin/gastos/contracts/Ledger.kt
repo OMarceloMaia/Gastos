@@ -62,6 +62,8 @@ data class Entry(
     val installments: Int,
     val paidInstallments: Int,
     val statementMonth: String?,
+    /** Whether it confirmed a recurring rule, such as rent. */
+    val isRecurring: Boolean = false,
 )
 
 @Serializable
@@ -154,6 +156,117 @@ data class PendingEntry(
 
 @Serializable
 data class ConfirmInput(val entryId: String, val entry: EntryInput)
+
+@Serializable
+data class MonthTotal(val month: String, val amountCents: Long)
+
+/**
+ * The month at a glance. A purchase in installments counts one installment a month, starting in the month
+ * of the purchase, no matter when the statement is due. From the second one on, it counts on the 1st.
+ */
+@Serializable
+data class SummaryView(
+    val month: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+    val pendingIncomeCents: Long,
+    val pendingExpenseCents: Long,
+    /** The part of [expenseCents] that comes from installments of purchases made in previous months. */
+    val installmentsCents: Long,
+    /** What was spent on each day of the month, starting on the 1st. */
+    val dailyCents: List<Long>,
+    val previousDailyCents: List<Long>,
+    /** Categories with something spent, pending or limited this month. */
+    val categories: List<CategorySummary>,
+    /** This month and the five before it, oldest first. */
+    val months: List<MonthTotal>,
+)
+
+@Serializable
+data class CategorySummary(
+    val categoryId: String,
+    val name: String,
+    val amountCents: Long,
+    val pendingCents: Long,
+    val limitCents: Long?,
+    /** What was spent in this month and in the five before it, oldest first. */
+    val monthsCents: List<Long>,
+)
+
+@Serializable
+data class CategoryLimit(val categoryId: String, val limitCents: Long)
+
+/** Replaces every limit from a month on. Previous months keep the limits they had. */
+@Serializable
+data class BudgetInput(val limits: List<CategoryLimit>)
+
+@Serializable
+data class BudgetCategory(
+    val categoryId: String,
+    val name: String,
+    val limitCents: Long?,
+    /** What was spent in each of the three previous months, oldest first. */
+    val previousCents: List<Long>,
+)
+
+@Serializable
+data class BudgetView(
+    val month: String,
+    /** Already received or still expected this month. */
+    val incomeCents: Long,
+    val categories: List<BudgetCategory>,
+)
+
+@Serializable
+data class OutlookMonth(
+    val month: String,
+    val incomeCents: Long,
+    /** Recurring expenses and what was already recorded with a date in the month. */
+    val fixedCents: Long,
+    /** Card installments on the statements due in the month. */
+    val installmentsCents: Long,
+)
+
+/** A purchase in installments that is still being paid. */
+@Serializable
+data class InstallmentPlan(
+    val entryId: String,
+    val description: String,
+    val installmentCents: Long,
+    /** Statements still ahead, and the last one. */
+    val remaining: Int,
+    val lastMonth: String,
+)
+
+/** The next twelve months, after the current one. */
+@Serializable
+data class OutlookView(
+    /** How much the accounts should have when the current month ends, or null when no balance was informed. */
+    val startCents: Long?,
+    /** What usually goes out every month besides the fixed expenses and the installments. */
+    val estimateCents: Long,
+    /** How many closed months the estimate is based on. Zero means that only the current month was available. */
+    val estimateMonths: Int,
+    val months: List<OutlookMonth>,
+    val installments: List<InstallmentPlan>,
+)
+
+@Serializable
+data class BalancePoint(val date: String, val balanceCents: Long)
+
+/** What is expected to happen from today on. */
+@Serializable
+data class ForecastView(
+    /** How much the accounts have today, or null when no balance was informed. */
+    val balanceCents: Long?,
+    /** The balance at the end of each day on which it changes, starting today. What is late counts as leaving today. */
+    val points: List<BalancePoint>,
+    /** Late items first. */
+    val pending: List<PendingEntry>,
+    val statements: List<StatementSummary>,
+    /** What is already committed on the cards for the next six statements, all cards together. */
+    val upcomingStatements: List<MonthTotal>,
+)
 
 /** The totals follow the chosen [CardView]. The lists always show what was recorded with a date in the month. */
 @Serializable
