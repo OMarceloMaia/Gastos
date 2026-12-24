@@ -3,9 +3,11 @@ package gastos.identity
 import gastos.contracts.ApiError
 import gastos.contracts.LoginRequest
 import gastos.contracts.SetupRequest
+import gastos.server.Authenticator
 import gastos.server.Migration
 import gastos.server.ServerContext
 import gastos.server.ServerFeature
+import gastos.server.requireUser
 import io.ktor.http.Cookie
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -45,7 +47,21 @@ object IdentityFeature : ServerFeature {
             )
             """,
         ),
+        Migration(
+            2,
+            """
+            CREATE TABLE invitation (
+                code_digest TEXT PRIMARY KEY,
+                created_by TEXT NOT NULL REFERENCES user_account(id),
+                expires_at INTEGER NOT NULL
+            )
+            """,
+        ),
     )
+
+    fun authenticator(service: IdentityService) = Authenticator { call ->
+        call.request.cookies[COOKIE]?.let { service.userForToken(it) }
+    }
 
     override fun Route.routes(context: ServerContext) {
         val service = IdentityService(context.database, context.config.setupCode)
@@ -55,15 +71,23 @@ object IdentityFeature : ServerFeature {
             post("/setup") {
                 call.respondResult(service.setUp(call.receive<SetupRequest>()), secure, HttpStatusCode.BadRequest)
             }
+            post("/register") {
+                call.respondResult(service.register(call.receive<SetupRequest>()), secure, HttpStatusCode.BadRequest)
+            }
             post("/login") {
                 val request = call.receive<LoginRequest>()
                 call.respondResult(service.logIn(request.username, request.password), secure, HttpStatusCode.Unauthorized)
             }
         }
         get("/me") {
-            val user = call.request.cookies[COOKIE]?.let { service.userForToken(it) }
-            if (user == null) call.respond(HttpStatusCode.Unauthorized, ApiError("Entre para continuar"))
-            else call.respond(user)
+            call.respond(call.requireUser(context))
+        }
+        get("/users") {
+            call.requireUser(context)
+            call.respond(service.householdUsers())
+        }
+        post("/invitations") {
+            call.respond(service.invite(call.requireUser(context)))
         }
         post("/logout") {
             call.request.cookies[COOKIE]?.let { service.logOut(it) }

@@ -1,0 +1,279 @@
+package gastos.web
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import gastos.contracts.Entry
+import gastos.contracts.EntryInput
+import gastos.contracts.EntryKind
+import gastos.contracts.HouseholdUser
+import gastos.contracts.LedgerOptions
+import gastos.contracts.MonthView
+import gastos.contracts.Space
+import gastos.contracts.SpaceKind
+import gastos.contracts.User
+import gastos.model.CalendarDate
+import gastos.model.Money
+import gastos.model.Month
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private sealed interface Page {
+    data object MonthPage : Page
+    data class EntryPage(val entry: Entry?) : Page
+    data object SettingsPage : Page
+}
+
+/** Everything the screen shows for one space and month. Loaded together, so it never mixes spaces. */
+private class Loaded(val spaceId: String, val month: Month, val options: LedgerOptions, val view: MonthView)
+
+@Composable
+fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Unit) {
+    var spaces by remember { mutableStateOf<List<Space>>(emptyList()) }
+    var users by remember { mutableStateOf<List<HouseholdUser>>(emptyList()) }
+    var spaceId by remember { mutableStateOf<String?>(null) }
+    var month by remember { mutableStateOf(platform.today().month) }
+    var loaded by remember { mutableStateOf<Loaded?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    var page by remember { mutableStateOf<Page>(Page.MonthPage) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(spaceId, month, refresh) {
+        try {
+            loadError = null
+            if (spaces.isEmpty()) {
+                users = api.users()
+                spaces = api.spaces()
+            }
+            val space = spaceId ?: spaces.first().id
+            loaded = Loaded(space, month, api.options(space), api.month(space, month))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (e is ApiException && e.sessionEnded) onLoggedOut() else loadError = e.message ?: "Sem resposta"
+        }
+    }
+
+    val space = spaces.find { it.id == (spaceId ?: spaces.firstOrNull()?.id) }
+    val current = loaded?.takeIf { it.spaceId == space?.id && it.month == month }
+    val goBack: () -> Unit = {
+        page = Page.MonthPage
+        refresh++
+    }
+
+    fun offerUndo(entry: Entry, fromSpace: String) {
+        scope.launch {
+            val result = snackbar.showSnackbar("Lançamento apagado", "Desfazer", duration = SnackbarDuration.Long)
+            if (result != SnackbarResult.ActionPerformed) return@launch
+            try {
+                api.saveEntry(fromSpace, entry.id, entry.toInput())
+                refresh++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                snackbar.showSnackbar("Não consegui desfazer: ${e.message}")
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = {
+            if (page == Page.MonthPage && current != null) {
+                ExtendedFloatingActionButton(
+                    onClick = { page = Page.EntryPage(null) },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) { Text("Novo lançamento") }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), Alignment.TopCenter) {
+            when (val shown = page) {
+                Page.MonthPage -> PageColumn {
+                    Header(spaces, space, onSelect = { spaceId = it.id }, onSettings = { page = Page.SettingsPage })
+                    MonthPicker(month) { month = it }
+                    if (loadError != null) {
+                        ErrorText(loadError)
+                        TextButton(onClick = { refresh++ }) { Text("Tentar de novo") }
+                    }
+                    if (current != null) {
+                        MonthContent(current.view, if (space?.kind == SpaceKind.SHARED) users else emptyList()) {
+                            page = Page.EntryPage(it)
+                        }
+                    } else if (loadError == null) {
+                        CircularProgressIndicator()
+                    }
+                }
+                is Page.EntryPage -> if (current != null) {
+                    PageColumn {
+                        EntryForm(
+                            api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.entry,
+                            onDone = goBack,
+                            onDeleted = {
+                                goBack()
+                                offerUndo(it, current.spaceId)
+                            },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                Page.SettingsPage -> if (current != null) {
+                    PageColumn {
+                        SettingsPage(
+                            api, platform, user, space?.name.orEmpty(), current.spaceId, current.options,
+                            onChanged = { refresh++ },
+                            onBack = goBack,
+                            onLoggedOut = onLoggedOut,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun Entry.toInput() = EntryInput(kind, amountCents, description, date, accountId, categoryId)
+
+@Composable
+private fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+@Composable
+private fun Header(spaces: List<Space>, selected: Space?, onSelect: (Space) -> Unit, onSettings: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Choices(spaces, selected, { it.name }, onSelect)
+        TextButton(onClick = onSettings) { Text("Ajustes") }
+    }
+}
+
+@Composable
+private fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        TextButton(onClick = { onChange(month.previous()) }) { Text("Anterior") }
+        Text(month.label, style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = { onChange(month.next()) }) { Text("Próximo") }
+    }
+}
+
+@Composable
+private fun MonthContent(view: MonthView, users: List<HouseholdUser>, onOpen: (Entry) -> Unit) {
+    Column {
+        Text("Gastos no mês", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(Money(view.expenseCents).format(), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(32.dp)) {
+        Total("Receitas", view.incomeCents)
+        Total("Saldo do mês", view.incomeCents - view.expenseCents)
+    }
+
+    if (view.entries.isEmpty()) {
+        Text("Nenhum lançamento neste mês. Use o botão Novo lançamento para começar.", Modifier.padding(top = 24.dp))
+        return
+    }
+
+    if (view.expensesByCategory.isNotEmpty()) {
+        Text("Por categoria", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+        view.expensesByCategory.forEach { category ->
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                    Text(category.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Money(category.amountCents).format())
+                }
+                LinearProgressIndicator(
+                    progress = { category.amountCents.toFloat() / view.expenseCents },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
+    Text("Lançamentos", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+    val names = users.associate { it.id to it.name }
+    Column(Modifier.fillMaxWidth().padding(bottom = 88.dp)) {
+        view.entries.groupBy { it.date }.forEach { (date, entries) ->
+            Text(
+                CalendarDate.parse(date)?.format() ?: date,
+                Modifier.padding(top = 12.dp, bottom = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            entries.forEach { entry ->
+                EntryRow(entry, names[entry.createdBy]) { onOpen(entry) }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun Total(label: String, cents: Long) {
+    Column {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(Money(cents).format(), style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
+    val details = listOfNotNull(entry.categoryName.takeIf { entry.description.isNotEmpty() }, entry.accountName, author)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(entry.description.ifEmpty { entry.categoryName }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                details.joinToString(" · "),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val sign = if (entry.kind == EntryKind.INCOME) "+" else ""
+        Text(sign + Money(entry.amountCents).format(), fontWeight = FontWeight.Medium)
+    }
+}

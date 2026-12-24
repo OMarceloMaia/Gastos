@@ -49,4 +49,22 @@ class IdentityServiceTest {
         now += Duration.ofDays(31)
         assertNull(service.userForToken(second.token))
     }
+
+    @Test
+    fun invitationWorksOnceAndExpires() = runBlocking {
+        val ana = assertIs<Result.Success>(service.setUp(request)).session.user
+        val guest = SetupRequest("", "bia", "Bia", "another-long-password")
+        assertIs<Result.Rejected>(service.register(guest.copy(code = "right-code")))
+
+        val code = service.invite(ana).code
+        assertIs<Result.Rejected>(service.register(guest.copy(code = code, username = "ana.test")))
+        assertIs<Result.Success>(service.register(guest.copy(code = " ${code.lowercase()} ")))
+        assertIs<Result.Rejected>(service.register(guest.copy(code = code, username = "carla")))
+        assertEquals(listOf("Ana", "Bia"), service.householdUsers().map { it.name })
+
+        val late = service.invite(ana).code
+        now += Duration.ofDays(8)
+        assertIs<Result.Rejected>(service.register(guest.copy(code = late, username = "carla")))
+        Unit
+    }
 }

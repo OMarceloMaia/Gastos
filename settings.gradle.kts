@@ -20,6 +20,8 @@ include(
     ":core:contracts",
     ":core:server-core",
     ":features:identity:identity-server",
+    ":features:spaces:spaces-server",
+    ":features:ledger:ledger-server",
     ":apps:server",
     ":apps:web",
 )

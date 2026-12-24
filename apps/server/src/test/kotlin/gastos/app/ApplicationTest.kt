@@ -5,6 +5,7 @@ import gastos.server.Database
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -42,6 +43,28 @@ class ApplicationTest {
         val session = cookie.substringBefore(';')
 
         assertContains(client.get("/api/identity/me") { header(HttpHeaders.Cookie, session) }.bodyAsText(), "Ana")
+
+        val spaces = client.get("/api/spaces") { header(HttpHeaders.Cookie, session) }.bodyAsText()
+        assertContains(spaces, "Casa")
+        val space = assertNotNull(Regex("\"id\":\"([^\"]+)\"").find(spaces)).groupValues[1]
+        val options = client.get("/api/ledger/$space/options") { header(HttpHeaders.Cookie, session) }.bodyAsText()
+        val ids = Regex("\"id\":\"([^\"]+)\"").findAll(options).map { it.groupValues[1] }.toList()
+        val saved = client.put("/api/ledger/$space/entries/7d444840-9dc0-11d1-b245-5ffdce74fad2") {
+            header(HttpHeaders.Cookie, session)
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"kind":"EXPENSE","amountCents":1990,"description":"Pão","date":"2026-12-24","accountId":"${ids[0]}","categoryId":"${ids[2]}"}""",
+            )
+        }
+        assertEquals(HttpStatusCode.NoContent, saved.status)
+        assertContains(
+            client.get("/api/ledger/$space/entries?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"expenseCents\":1990",
+        )
+        assertContains(client.get("/api/ledger/$space/export.csv") { header(HttpHeaders.Cookie, session) }.bodyAsText(), "-19,90")
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/ledger/$space/options").status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/ledger/other/options") { header(HttpHeaders.Cookie, session) }.status)
+
         client.post("/api/identity/logout") { header(HttpHeaders.Cookie, session) }
         assertEquals(
             HttpStatusCode.Unauthorized,

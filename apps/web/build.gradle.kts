@@ -17,6 +17,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            implementation(project(":core:model"))
             implementation(project(":core:contracts"))
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)

@@ -3,6 +3,7 @@ plugins {
 }
 
 dependencies {
+    api(project(":core:contracts"))
     api(libs.ktor.server.core)
     api(libs.coroutines.core)
     implementation(libs.sqlite.jdbc)

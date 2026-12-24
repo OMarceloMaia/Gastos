@@ -5,8 +5,9 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 
 ## Status
 
-Phase 0 (foundation): accounts, sessions, SQLite with per-feature migrations, and the web client.
-Not tested yet: the Docker image and the Umbrel installation.
+- **Phase 0, foundation:** running on Umbrel since version 0.1.0.
+- **Phase 1, everyday use:** part 1 is entries, accounts, categories, monthly summary, CSV export and invitations.
+  Next come the Android app with offline entries, and backups.
 
 ## Running locally (Windows)
 
@@ -35,6 +36,7 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - Money is always `Money`, in cents. Never `Double`.
 - A feature never imports the internal code of another one.
 - Each feature owns its tables. A released migration is never edited: add the next one.
+- An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.
 
 ## Adding a feature
@@ -62,10 +64,9 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 
 The image must be public on GitHub Packages so Umbrel can download it. It holds only the program, never your data.
 
-## Phase 0 is done when
+## Phase 1 is done when
 
-- [x] `gradlew test` passes
-- [ ] The app creates an account, logs out and logs back in on the computer
-- [ ] The app installs on Umbrel and opens on a phone through Tailscale
-- [ ] The account survives an app update
-- [ ] `/api/status` answers without asking for the Umbrel password
+- [ ] Entries from the phone and from the web show up in the same month
+- [ ] An entry made without a connection arrives later, only once
+- [ ] A backup was restored at least once
+- [ ] One full month was recorded only here

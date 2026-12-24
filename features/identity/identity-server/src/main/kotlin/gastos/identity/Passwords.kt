@@ -25,6 +25,10 @@ object Passwords {
     fun newToken(): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
 
+    /** Easy to read aloud: no 0/O, 1/I or L. */
+    fun newInvitationCode(): String =
+        (1..10).map { "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[random.nextInt(31)] }.joinToString("")
+
     /** Only the token digest is stored: reading a backup is not enough to sign in. */
     fun tokenDigest(token: String): String =
         encode(MessageDigest.getInstance("SHA-256").digest(token.toByteArray()))

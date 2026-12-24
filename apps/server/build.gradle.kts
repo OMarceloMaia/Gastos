@@ -11,11 +11,14 @@ dependencies {
     implementation(project(":core:contracts"))
     implementation(project(":core:server-core"))
     implementation(project(":features:identity:identity-server"))
+    implementation(project(":features:spaces:spaces-server"))
+    implementation(project(":features:ledger:ledger-server"))
 
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.server.compression)
     implementation(libs.ktor.server.rate.limit)
+    implementation(libs.ktor.server.status.pages)
     implementation(libs.ktor.serialization.json)
     runtimeOnly(libs.logback)
 
