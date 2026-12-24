@@ -38,6 +38,11 @@ import androidx.compose.ui.unit.dp
 import gastos.contracts.Entry
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
+import gastos.contracts.MonthView
+import gastos.contracts.PendingEntry
+import gastos.contracts.StatementItem
+import gastos.contracts.StatementSummary
+import gastos.contracts.StatementView
 import gastos.contracts.Transfer
 import gastos.model.CalendarDate
 import gastos.model.Money
@@ -51,26 +56,64 @@ data class EntriesFilter(
 ) {
     val isSearching: Boolean get() = text.isNotBlank()
 
-    fun accepts(entry: Entry): Boolean =
-        (categoryId == null || entry.categoryId == categoryId) && (accountId == null || entry.accountId == accountId)
+    fun accepts(entry: Entry): Boolean = accepts(entry.categoryId, entry.accountId)
+
+    fun accepts(line: StatementLine): Boolean = accepts(line.categoryId, line.accountId)
+
+    private fun accepts(category: String, account: String): Boolean =
+        (categoryId == null || category == categoryId) && (accountId == null || account == accountId)
 
     fun accepts(transfer: Transfer): Boolean =
         categoryId == null && (accountId == null || transfer.fromAccountId == accountId || transfer.toAccountId == accountId)
 }
 
-/** Where did the money go? The lighter the day, the more was spent on it. */
+/** One purchase or installment on a statement. It has a [pending] instead of an [entry] when it only repeats later. */
+class StatementLine private constructor(
+    val entry: Entry?,
+    val pending: PendingEntry?,
+    val categoryId: String,
+    val categoryName: String,
+    val accountId: String,
+    val accountName: String,
+    val kind: EntryKind,
+    val description: String,
+    val date: String,
+    val cents: Long,
+    val installment: Int,
+) {
+    constructor(item: StatementItem) : this(
+        item.entry, null, item.entry.categoryId, item.entry.categoryName, item.entry.accountId, item.entry.accountName,
+        item.entry.kind, item.entry.description, item.entry.date, item.amountCents, item.installment,
+    )
+
+    constructor(pending: PendingEntry) : this(
+        null, pending, pending.entry.categoryId, pending.categoryName, pending.entry.accountId, pending.accountName,
+        pending.entry.kind, pending.entry.description, pending.entry.date, pending.entry.amountCents, 1,
+    )
+}
+
+private val StatementView.lines: List<StatementLine>
+    get() = (expected.map(::StatementLine) + items.map(::StatementLine)).sortedByDescending { it.date }
+
+private val StatementView.dueDate: CalendarDate? get() = CalendarDate.parse(summary.dueDate)
+
+/** Where did the money go? The lighter the day, the more was spent on it. A statement counts on the day it is due. */
 @Composable
 fun EntriesPanel(
-    entries: List<Entry>,
+    view: MonthView,
     month: Month,
     today: CalendarDate,
     isWide: Boolean,
     filter: EntriesFilter,
     onFilter: (EntriesFilter) -> Unit,
 ) {
-    val spending = entries.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }.groupBy { it.date }
-        .mapNotNull { (date, items) -> CalendarDate.parse(date)?.let { it.day to items.sumOf { entry -> entry.amountCents } } }
-        .toMap()
+    val outside = view.entries.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }
+        .mapNotNull { entry -> CalendarDate.parse(entry.date)?.let { it.day to entry.amountCents } }
+    val onCards = view.statements.mapNotNull { statement ->
+        val cents = statement.lines.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }.sumOf { it.cents }
+        statement.dueDate?.let { it.day to cents }
+    }
+    val spending = (outside + onCards).groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }.filterValues { it > 0 }
     val selected = filter.day
     val top = spending.maxByOrNull { it.value }
     TwoColumns(
@@ -86,7 +129,13 @@ fun EntriesPanel(
                     if (selected != null) spending[selected] ?: 0L else top?.value ?: 0L,
                 )
                 Text(
-                    if (selected != null) "Toque de novo no dia para ver o mês inteiro" else "Quanto mais claro o dia, mais você gastou",
+                    if (selected != null) {
+                        "Toque de novo no dia para ver o mês inteiro"
+                    } else if (onCards.any { it.second > 0 }) {
+                        "Mais claro, mais gasto. A fatura conta no vencimento"
+                    } else {
+                        "Quanto mais claro o dia, mais você gastou"
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -99,8 +148,7 @@ fun EntriesPanel(
 /** A search looks at every month. */
 @Composable
 fun EntriesBody(
-    entries: List<Entry>,
-    transfers: List<Transfer>,
+    view: MonthView,
     /** Null while the answer has not arrived. */
     found: List<Entry>?,
     options: LedgerOptions,
@@ -113,33 +161,42 @@ fun EntriesBody(
     onFilter: (EntriesFilter) -> Unit,
     onOpen: (Entry) -> Unit,
     onOpenTransfer: (Transfer) -> Unit,
+    onOpenExpected: (PendingEntry) -> Unit,
+    onOpenStatement: (StatementSummary) -> Unit,
 ) {
-    val source = if (filter.isSearching) found.orEmpty() else entries
-    val accepted = source.filter(filter::accepts)
+    val source = if (filter.isSearching) found.orEmpty() else view.entries + view.statements.flatMap { it.items }.map { it.entry }
+    val lines = if (filter.isSearching) emptyList() else view.statements.flatMap { it.lines }
+    val transfers = view.transfers
     TwoColumns(
         isWide,
         first = {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
                 SearchField(filter.text) { onFilter(filter.copy(text = it)) }
-                Filters(source, transfers.takeUnless { filter.isSearching }.orEmpty(), options, filter, onFilter)
+                Filters(source, lines, transfers.takeUnless { filter.isSearching }.orEmpty(), options, filter, onFilter)
             }
-            if (!filter.isSearching && filter.day == null) WeekdaySection(entries.filter(filter::accepts))
+            if (!filter.isSearching && filter.day == null) WeekdaySection(source.filter(filter::accepts))
         },
         second = {
+            val actions = EntryActions(onOpen, onOpenTransfer, onOpenExpected, onOpenStatement)
             if (filter.isSearching) {
+                val accepted = source.filter(filter::accepts)
                 when {
                     found == null -> Text("Buscando…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     accepted.isEmpty() -> Text("Nada encontrado para \"${filter.text.trim()}\".")
-                    else -> EntryList(accepted, emptyList(), names, today, onOpen, onOpenTransfer)
+                    else -> EntryList(accepted, emptyList(), emptyList(), names, today, actions)
                 }
             } else {
                 val date = filter.day?.let { month.day(it).iso }
-                val shown = accepted.filter { date == null || it.date == date }
+                val shown = view.entries.filter { filter.accepts(it) && (date == null || it.date == date) }
+                val statements = view.statements.filter { date == null || it.summary.dueDate == date }
+                    .map { ShownStatement(it.summary, it.lines, it.lines.filter(filter::accepts)) }
+                    // A statement with only a payment still shows up while nothing is filtered.
+                    .filter { it.lines.isNotEmpty() || (it.all.isEmpty() && filter.categoryId == null && filter.accountId == null) }
                 val shownTransfers = transfers.filter { filter.accepts(it) && (date == null || it.date == date) }
-                if (shown.isEmpty() && shownTransfers.isEmpty()) {
+                if (shown.isEmpty() && shownTransfers.isEmpty() && statements.isEmpty()) {
                     Text("Nenhum lançamento aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    EntryList(shown, shownTransfers, names, today, onOpen, onOpenTransfer)
+                    EntryList(shown, shownTransfers, statements, names, today, actions)
                 }
             }
         },
@@ -174,7 +231,7 @@ private fun SpendingCalendar(
 ) {
     val ranking = spending.values.distinct().sorted()
     // By position and not by amount, so one large bill does not make every other day look the same.
-    fun level(cents: Long) = 1 + ranking.indexOf(cents) * 4 / ranking.size
+    fun level(cents: Long) = 1 + ((ranking.indexOf(cents) + 1) * 4 - 1) / ranking.size
     val shown = entrance(1100)
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp)) {
@@ -262,6 +319,7 @@ private enum class OpenFilter { CATEGORY, ACCOUNT }
 @Composable
 private fun Filters(
     entries: List<Entry>,
+    lines: List<StatementLine>,
     transfers: List<Transfer>,
     options: LedgerOptions,
     filter: EntriesFilter,
@@ -269,10 +327,12 @@ private fun Filters(
 ) {
     var open by remember { mutableStateOf<OpenFilter?>(null) }
     // The entries keep the names of archived accounts and categories.
-    val categoryNames = options.categories.associate { it.id to it.name } + entries.associate { it.categoryId to it.categoryName }
-    val accountNames = options.accounts.associate { it.id to it.name } + entries.associate { it.accountId to it.accountName }
-    val usedCategories = entries.map { it.categoryId } + listOfNotNull(filter.categoryId)
-    val usedAccounts = entries.map { it.accountId } + transfers.flatMap { listOf(it.fromAccountId, it.toAccountId) } +
+    val categoryNames = options.categories.associate { it.id to it.name } + entries.associate { it.categoryId to it.categoryName } +
+        lines.associate { it.categoryId to it.categoryName }
+    val accountNames = options.accounts.associate { it.id to it.name } + entries.associate { it.accountId to it.accountName } +
+        lines.associate { it.accountId to it.accountName }
+    val usedCategories = entries.map { it.categoryId } + lines.map { it.categoryId } + listOfNotNull(filter.categoryId)
+    val usedAccounts = entries.map { it.accountId } + lines.map { it.accountId } + transfers.flatMap { listOf(it.fromAccountId, it.toAccountId) } +
         listOfNotNull(filter.accountId)
     fun toggle(which: OpenFilter) {
         open = if (open == which) null else which
@@ -325,19 +385,37 @@ private fun FilterOptions(ids: List<String>, names: Map<String, String>, selecte
     Choices(sorted, selected, { names[it] ?: "Arquivada" }) { onSelect(if (it == selected) null else it) }
 }
 
+private class EntryActions(
+    val onOpen: (Entry) -> Unit,
+    val onOpenTransfer: (Transfer) -> Unit,
+    val onOpenExpected: (PendingEntry) -> Unit,
+    val onOpenStatement: (StatementSummary) -> Unit,
+)
+
+/** A statement with the [lines] that passed the filter, out of [all] of them. */
+private class ShownStatement(val summary: StatementSummary, val all: List<StatementLine>, val lines: List<StatementLine>) {
+    val isPart: Boolean = lines.size < all.size
+    val cents: Long = lines.sumOf { if (it.kind == EntryKind.EXPENSE) it.cents else -it.cents }
+}
+
+/** What happened on a day, or one statement on the day it is due. */
+private class EntryGroup(val date: String, val statement: ShownStatement?)
+
 @Composable
 private fun EntryList(
     entries: List<Entry>,
     transfers: List<Transfer>,
+    statements: List<ShownStatement>,
     names: Map<String, String>,
     today: CalendarDate,
-    onOpen: (Entry) -> Unit,
-    onOpenTransfer: (Transfer) -> Unit,
+    actions: EntryActions,
 ) {
     val shown = entrance(1200)
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(18.dp)) {
-        val spent = entries.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.amountCents }
-        val count = entries.size + transfers.size
+        val lines = statements.flatMap { it.lines }
+        val spent = entries.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.amountCents } +
+            lines.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.cents }
+        val count = entries.size + transfers.size + lines.size
         val note = if (entries.any { it.installments > 1 }) ". Compras parceladas aparecem pelo valor cheio" else ""
         Text(
             (if (count == 1) "1 lançamento" else "$count lançamentos") + ", ${Money(spent).format()} em gastos" + note,
@@ -346,21 +424,72 @@ private fun EntryList(
         )
         val entriesByDate = entries.groupBy { it.date }
         val transfersByDate = transfers.groupBy { it.date }
-        (entriesByDate.keys + transfersByDate.keys).sortedDescending().forEachIndexed { index, date ->
-            val dayEntries = entriesByDate[date].orEmpty()
-            val daySpent = dayEntries.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.amountCents }
+        val groups = (entriesByDate.keys + transfersByDate.keys).map { EntryGroup(it, null) } +
+            statements.map { EntryGroup(it.summary.dueDate, it) }
+        groups.sortedByDescending { it.date }.forEachIndexed { index, group ->
             // Only the first groups are on the screen when the list opens.
             Column(Modifier.fillMaxWidth().risingItem(shown, minOf(index, 6), 7)) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), Arrangement.SpaceBetween) {
-                    SmallText(dayTitle(date, today))
-                    if (daySpent > 0) SmallText(Money(daySpent).format())
-                }
-                HorizontalDivider(color = chartColors.grid)
-                dayEntries.forEach { entry -> EntryRow(entry, names[entry.createdBy]) { onOpen(entry) } }
-                transfersByDate[date].orEmpty().forEach { transfer ->
-                    TransferRow(transfer, names[transfer.createdBy]) { onOpenTransfer(transfer) }
+                if (group.statement != null) {
+                    StatementGroup(group.statement, names, today, actions)
+                } else {
+                    val dayEntries = entriesByDate[group.date].orEmpty()
+                    val daySpent = dayEntries.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.amountCents }
+                    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), Arrangement.SpaceBetween) {
+                        SmallText(dayTitle(group.date, today))
+                        if (daySpent > 0) SmallText(Money(daySpent).format())
+                    }
+                    HorizontalDivider(color = chartColors.grid)
+                    dayEntries.forEach { entry -> EntryRow(entry, today, names[entry.createdBy]) { actions.onOpen(entry) } }
+                    transfersByDate[group.date].orEmpty().forEach { transfer ->
+                        TransferRow(transfer, names[transfer.createdBy]) { actions.onOpenTransfer(transfer) }
+                    }
                 }
             }
+        }
+    }
+}
+
+/** The purchases stay together, because it is the statement that weighs on the month. */
+@Composable
+private fun StatementGroup(statement: ShownStatement, names: Map<String, String>, today: CalendarDate, actions: EntryActions) {
+    val summary = statement.summary
+    val (status, isLate) = summary.status(today)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { actions.onOpenStatement(summary) }.padding(vertical = 10.dp),
+            Arrangement.spacedBy(12.dp),
+            Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Fatura ${summary.cardName}", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (statement.isPart) "Parte da fatura de ${Money(summary.totalCents).format()}" else status,
+                    color = if (isLate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Text(Money(statement.cents).format(), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+        }
+        statement.lines.forEach { line ->
+            HorizontalDivider(color = MaterialTheme.colorScheme.surface)
+            val entry = line.entry
+            LedgerRow(
+                title = line.description.ifEmpty { line.categoryName },
+                details = listOfNotNull(
+                    CalendarDate.parse(line.date)?.dayAndMonth,
+                    if (entry == null) "vai entrar sozinho" else "parcela ${line.installment} de ${entry.installments}".takeIf { entry.installments > 1 },
+                    line.categoryName.takeIf { line.description.isNotEmpty() },
+                    entry?.let { names[it.createdBy] },
+                ),
+                amount = (if (line.kind == EntryKind.INCOME) "-" else "") + Money(line.cents).format(),
+                onClick = { if (entry != null) actions.onOpen(entry) else line.pending?.let(actions.onOpenExpected) },
+            )
         }
     }
 }
@@ -376,13 +505,16 @@ private fun dayTitle(iso: String, today: CalendarDate): String {
 }
 
 @Composable
-private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
+private fun EntryRow(entry: Entry, today: CalendarDate, author: String?, onClick: () -> Unit) {
     val sign = if (entry.kind == EntryKind.INCOME) "+" else ""
     LedgerRow(
         title = entry.description.ifEmpty { entry.categoryName },
         details = listOfNotNull(
             entry.categoryName.takeIf { entry.description.isNotEmpty() },
             if (entry.installments > 1) "${entry.accountName} em ${entry.installments}x" else entry.accountName,
+            entry.statementMonth?.let(Month::parse)?.let { month ->
+                "fatura ${month.shortName}" + if (month.year == today.month.year) "" else " ${month.year}"
+            },
             author,
         ),
         amount = sign + Money(entry.amountCents).format(),
@@ -393,7 +525,7 @@ private fun EntryRow(entry: Entry, author: String?, onClick: () -> Unit) {
 @Composable
 private fun TransferRow(transfer: Transfer, author: String?, onClick: () -> Unit) {
     LedgerRow(
-        title = transfer.description.ifEmpty { if (transfer.statementMonth != null) "Pagamento de fatura" else "Transferência" },
+        title = transfer.description.ifEmpty { "Transferência" },
         details = listOfNotNull("De ${transfer.fromAccountName} para ${transfer.toAccountName}", author),
         amount = Money(transfer.amountCents).format(),
         onClick = onClick,

@@ -1,12 +1,9 @@
 package gastos.ledger
 
-import gastos.contracts.Account
 import gastos.contracts.AccountInput
 import gastos.contracts.Category
 import gastos.contracts.CardDays
-import gastos.contracts.CardView
 import gastos.contracts.CategoryInput
-import gastos.contracts.CategoryTotal
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
@@ -112,29 +109,17 @@ class LedgerService(private val database: Database) {
         }
     }
 
-    suspend fun month(spaceId: String, month: Month, cardView: CardView = CardView.STATEMENT): MonthView {
+    suspend fun month(spaceId: String, month: Month): MonthView = database.transaction { c ->
         val range = arrayOf(spaceId, month.iso, month.next().iso)
-        return database.transaction { c ->
-            val entries = c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", *range)
-            val counted = when (cardView) {
-                CardView.PURCHASE -> entries.map { it to it.amountCents }
-                CardView.STATEMENT -> entries.filterNot { it.onCard }.map { it to it.amountCents } +
-                    c.statementItems("e.space_id = ? AND i.statement_month = ?", spaceId, month.iso).map { it.entry to it.amountCents }
-            }
-            val expenses = counted.filter { (entry, _) -> entry.kind == EntryKind.EXPENSE }
-            MonthView(
-                month = month.iso,
-                incomeCents = counted.filter { (entry, _) -> entry.kind == EntryKind.INCOME }.sumOf { it.second },
-                expenseCents = expenses.sumOf { it.second },
-                expensesByCategory = expenses.groupBy { (entry, _) -> entry.categoryId }
-                    .map { (id, items) -> CategoryTotal(id, items.first().first.categoryName, items.sumOf { it.second }) }
-                    .sortedByDescending { it.amountCents },
-                entries = entries,
-                pending = c.pendingEntries(spaceId, month),
-                transfers = c.transfers("t.space_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?", *range),
-                statements = c.statementsDue(spaceId, month),
-            )
-        }
+        MonthView(
+            month = month.iso,
+            entries = c.entries("e.space_id = ? AND a.closing_day IS NULL AND e.occurred_on >= ? AND e.occurred_on < ?", *range),
+            transfers = c.transfers(
+                "t.space_id = ? AND t.statement_month IS NULL AND t.occurred_on >= ? AND t.occurred_on < ?", *range,
+            ),
+            statements = c.cards(spaceId).map { (card, _) -> c.statementView(spaceId, card, month) }
+                .filter { it.items.isNotEmpty() || it.expected.isNotEmpty() || it.payments.isNotEmpty() },
+        )
     }
 
     /**

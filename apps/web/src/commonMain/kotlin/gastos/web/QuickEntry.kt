@@ -155,6 +155,13 @@ private fun QuickEntryForm(
         Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
         Text("Conta ou cartão", style = MaterialTheme.typography.titleSmall)
         Choices(options.accounts, options.accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
+        options.accounts.find { it.id == accountId }?.let { statementFor(it, today.iso) }?.let { statement ->
+            Text(
+                "Entra na fatura de ${statement.name} e conta nesse mês.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         ErrorText(runner.error)
         Button(enabled = !runner.running, onClick = save, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             Text("Lançar hoje")

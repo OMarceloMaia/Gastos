@@ -163,7 +163,7 @@ fun SummaryBody(
 ) {
     TwoColumns(
         isWide,
-        first = { CategoriesSection(summary, onCategory, onBudget) },
+        first = { CategoriesSection(summary, month, onCategory, onBudget) },
         second = {
             FlowSection(summary)
             MonthsSection(summary, onMonth)
@@ -172,7 +172,7 @@ fun SummaryBody(
 }
 
 @Composable
-private fun CategoriesSection(summary: SummaryView, onCategory: (String) -> Unit, onBudget: () -> Unit) {
+private fun CategoriesSection(summary: SummaryView, month: Month, onCategory: (String) -> Unit, onBudget: () -> Unit) {
     if (summary.categories.isEmpty()) return
     val (limited, others) = summary.categories.partition { it.limitCents != null }
     val sorted = limited.sortedByDescending { it.amountCents.toDouble() / (it.limitCents ?: 1L) } + others
@@ -188,9 +188,9 @@ private fun CategoriesSection(summary: SummaryView, onCategory: (String) -> Unit
                 }
             }
         }
-        if (summary.installmentsCents > 0) {
+        if (summary.cardCents > 0) {
             Text(
-                "Inclui ${Money(summary.installmentsCents).format()} em parcelas de compras de outros meses.",
+                "Inclui ${Money(summary.cardCents).format()} no cartão, da fatura que vence em ${month.name}.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

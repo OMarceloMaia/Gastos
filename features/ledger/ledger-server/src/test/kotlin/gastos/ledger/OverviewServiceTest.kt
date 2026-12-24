@@ -59,24 +59,26 @@ class OverviewServiceTest {
     }
 
     @Test
-    fun countsOneInstallmentAMonth() = runBlocking {
+    fun countsCardPurchasesWhenTheStatementIsDue() = runBlocking {
         createCard()
+        // On the December statement, due on the 10th, and then on the next nine.
         save(input(120000, date = "2026-11-30", onCard = true, installments = 10))
         save(input(5000))
+        save(input(7000, onCard = true))
         val summary = service.summary("home", december)
         assertEquals(17000L, summary.expenseCents)
-        assertEquals(12000L, summary.installmentsCents)
-        assertEquals(12000L, summary.dailyCents[0])
-        assertEquals(listOf(0L, 0L, 0L, 0L, 12000L, 17000L), summary.categories.single().monthsCents)
+        assertEquals(12000L, summary.cardCents)
+        assertEquals(12000L, summary.dailyCents[9])
         assertEquals(5000L, summary.dailyCents[23])
-        assertEquals(31, summary.dailyCents.size)
-        assertEquals(30, summary.previousDailyCents.size)
-        assertEquals(12000L, summary.previousDailyCents[29])
-        assertEquals(listOf(0L, 0L, 0L, 0L, 12000L, 17000L), summary.months.map { it.amountCents })
+        assertEquals(31 to 30, summary.dailyCents.size to summary.previousDailyCents.size)
+        assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 17000L), summary.categories.single().monthsCents)
+        assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 17000L), summary.months.map { it.amountCents })
         assertEquals("2026-07", summary.months.first().month)
-        assertEquals(12000L, service.summary("home", Month(2027, 2)).dailyCents[0])
-        assertEquals(12000L, service.summary("home", Month(2027, 8)).expenseCents)
-        assertEquals(0L, service.summary("home", Month(2027, 9)).expenseCents)
+        assertEquals(19000L, service.summary("home", january).expenseCents)
+        assertEquals(12000L, service.summary("home", Month(2027, 9)).expenseCents)
+        assertEquals(0L, service.summary("home", Month(2027, 10)).expenseCents)
+        // The budget looks at the same months.
+        assertEquals(listOf(0L, 17000L, 19000L), budgets.budget("home", Month(2027, 2)).categories.first().previousCents)
     }
 
     @Test
@@ -116,8 +118,9 @@ class OverviewServiceTest {
         assertEquals(listOf(78220L, 3990L, 3990L, 3990L, 3990L, 3990L), forecast.upcomingStatements.map { it.amountCents })
 
         val summary = service.summary("home", january)
-        assertEquals(3990L, summary.expenseCents)
+        assertEquals(78220L, summary.expenseCents)
         assertEquals(11990L, summary.pendingExpenseCents)
+        assertEquals(3990L, service.summary("home", Month(2027, 2)).expenseCents)
     }
 
     @Test
@@ -216,7 +219,7 @@ class OverviewServiceTest {
         balances.setBalance("home", bank(), BalanceInput(284510, today.iso))
 
         val outlook = outlooks.outlook("home", today)
-        assertEquals(30000L, outlook.estimateCents)
+        assertEquals(List(12) { 30000L }, outlook.months.map { it.estimateCents })
         assertEquals(2, outlook.estimateMonths)
         assertEquals(12, outlook.months.size)
         assertEquals("2027-01", outlook.months.first().month)
@@ -230,12 +233,43 @@ class OverviewServiceTest {
     }
 
     @Test
+    fun outlookFollowsTheStatements() = runBlocking {
+        createCard()
+        balances.setBalance("home", bank(), BalanceInput(100000, today.iso))
+        save(input(20000, date = "2026-10-20", onCard = true))
+        save(input(50000, onCard = true))
+        recurring.saveRule("home", id(), RecurringInput(input(3990, date = "2026-12-20", onCard = true), 1))
+        recurring.postOnCards("home", "ana", december)
+
+        // One closed statement, from November, and nothing on the one from December.
+        balances.saveTransfer("home", "ana", id(), TransferInput(20000, "", today.iso, bank(), card, "2026-11"))
+        val outlook = outlooks.outlook("home", today)
+        assertEquals(listOf(50000L, 20000L, 20000L), outlook.months.take(3).map { it.estimateCents })
+        assertEquals(1, outlook.estimateMonths)
+        assertEquals(List(12) { 3990L }, outlook.months.map { it.fixedCents })
+        assertEquals(80000L, outlook.startCents)
+
+        // Paying ahead does not make the statement count twice.
+        balances.saveTransfer("home", "ana", id(), TransferInput(50000, "", today.iso, bank(), card, "2027-01"))
+        assertEquals(80000L, outlooks.outlook("home", today).startCents)
+    }
+
+    @Test
+    fun theFirstPurchasesOnACardAlreadyGiveAnEstimate() = runBlocking {
+        createCard()
+        save(input(9000, onCard = true))
+        save(input(1000))
+        val outlook = outlooks.outlook("home", today)
+        assertEquals(List(12) { 10000L }, outlook.months.map { it.estimateCents })
+        assertEquals(0, outlook.estimateMonths)
+    }
+
+    @Test
     fun outlookOfANewSpaceIsEmpty() = runBlocking {
         val outlook = outlooks.outlook("home", today)
         assertNull(outlook.startCents)
-        assertEquals(0L, outlook.estimateCents)
-        assertTrue(outlook.months.all { it.incomeCents == 0L && it.fixedCents == 0L })
+        assertTrue(outlook.months.all { it.incomeCents == 0L && it.fixedCents == 0L && it.estimateCents == 0L })
         save(input(5000))
-        assertEquals(5000L to 0, outlooks.outlook("home", today).let { it.estimateCents to it.estimateMonths })
+        assertEquals(5000L to 0, outlooks.outlook("home", today).let { it.months.first().estimateCents to it.estimateMonths })
     }
 }

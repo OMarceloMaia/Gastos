@@ -85,9 +85,6 @@ enum class RecurrenceAfterDelete {
     END,
 }
 
-@Serializable
-data class CategoryTotal(val categoryId: String, val name: String, val amountCents: Long)
-
 /**
  * Money moved between two accounts of the same space. It is neither an expense nor an income.
  * Moving money to a credit card pays the statement of [statementMonth].
@@ -145,10 +142,6 @@ data class StatementView(
 @Serializable
 data class CardOverview(val card: Account, val statements: List<StatementSummary>)
 
-/** Which month a card purchase counts in: when its installments are due, or when it was made. */
-@Serializable
-enum class CardView { STATEMENT, PURCHASE }
-
 /** The balance is null until someone tells how much the account really has. */
 @Serializable
 data class AccountBalance(val id: String, val name: String, val archived: Boolean, val balanceCents: Long?)
@@ -188,8 +181,8 @@ data class ConfirmInput(val entryId: String, val entry: EntryInput)
 data class MonthTotal(val month: String, val amountCents: Long)
 
 /**
- * The month at a glance. A purchase in installments counts one installment a month, starting in the month
- * of the purchase, no matter when the statement is due. From the second one on, it counts on the 1st.
+ * The month at a glance. What was bought on a card counts when its statement is due, one installment at a time,
+ * no matter when the purchase was made.
  */
 @Serializable
 data class SummaryView(
@@ -197,10 +190,10 @@ data class SummaryView(
     val incomeCents: Long,
     val expenseCents: Long,
     val pendingIncomeCents: Long,
-    /** What still leaves the accounts. Recurring purchases on a card count as spent, like later installments. */
+    /** What still leaves the accounts, besides the statements. */
     val pendingExpenseCents: Long,
-    /** The part of [expenseCents] that comes from installments of purchases made in previous months. */
-    val installmentsCents: Long,
+    /** The part of [expenseCents] that comes from the statements due in the month. */
+    val cardCents: Long,
     /** What was spent on each day of the month, starting on the 1st. */
     val dailyCents: List<Long>,
     val previousDailyCents: List<Long>,
@@ -253,6 +246,8 @@ data class OutlookMonth(
     val fixedCents: Long,
     /** Card installments on the statements due in the month. */
     val installmentsCents: Long,
+    /** What usually goes out besides the rest, or what is already on the statements when that is more. */
+    val estimateCents: Long,
 )
 
 /** A purchase in installments that is still being paid. */
@@ -271,8 +266,6 @@ data class InstallmentPlan(
 data class OutlookView(
     /** How much the accounts should have when the current month ends, or null when no balance was informed. */
     val startCents: Long?,
-    /** What usually goes out every month besides the fixed expenses and the installments. */
-    val estimateCents: Long,
     /** How many closed months the estimate is based on. Zero means that only the current month was available. */
     val estimateMonths: Int,
     val months: List<OutlookMonth>,
@@ -296,16 +289,13 @@ data class ForecastView(
     val upcomingStatements: List<MonthTotal>,
 )
 
-/** The totals follow the chosen [CardView]. The lists always show what was recorded with a date in the month. */
+/** What counts in the month. A card purchase is here through the statement due in it, one installment at a time. */
 @Serializable
 data class MonthView(
     val month: String,
-    val incomeCents: Long,
-    val expenseCents: Long,
-    val expensesByCategory: List<CategoryTotal>,
+    /** Recorded with a date in the month, outside the cards. */
     val entries: List<Entry>,
-    val pending: List<PendingEntry>,
+    /** Between accounts. Payments stay with their statements. */
     val transfers: List<Transfer>,
-    /** Statements due in the month. */
-    val statements: List<StatementSummary>,
+    val statements: List<StatementView>,
 )

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import gastos.contracts.Account
 import gastos.contracts.AccountBalance
 import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
@@ -50,6 +51,7 @@ import gastos.contracts.SummaryView
 import gastos.contracts.Transfer
 import gastos.contracts.User
 import gastos.model.CalendarDate
+import gastos.model.CardCycle
 import gastos.model.Money
 import gastos.model.Month
 import kotlinx.coroutines.CancellationException
@@ -270,7 +272,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                                     )
                                                 }
                                                 MonthTab.ENTRIES -> EntriesPanel(
-                                                    data.view.entries, data.month, platform.today(), isWide, filter,
+                                                    data.view, data.month, platform.today(), isWide, filter,
                                                 ) { filter = it }
                                             }
                                         }
@@ -310,8 +312,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                                 ForecastBody(data.forecast, data, platform.today(), isWide, !runner.running, forecastActions)
                                             }
                                             MonthTab.ENTRIES -> EntriesBody(
-                                                entries = data.view.entries,
-                                                transfers = data.view.transfers,
+                                                view = data.view,
                                                 found = found,
                                                 options = data.options,
                                                 names = if (space?.kind == SpaceKind.SHARED) users.associate { it.id to it.name } else emptyMap(),
@@ -321,10 +322,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                                 filter = filter,
                                                 onFilter = { filter = it },
                                                 onOpen = { page = Page.FormPage(FormMode.EditEntry(it)) },
-                                                onOpenTransfer = {
-                                                    val payment = StatementPayment.of(it)
-                                                    page = if (payment != null) Page.PaymentPage(payment, Page.MonthPage) else Page.TransferPage(it)
-                                                },
+                                                onOpenTransfer = { page = Page.TransferPage(it) },
+                                                onOpenExpected = forecastActions.onOpenPending,
+                                                onOpenStatement = forecastActions.onOpenStatement,
                                             )
                                         }
                                     }
@@ -348,7 +348,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                         api.saveEntry(current.spaceId, id, input)
                                         isEntering = false
                                         refresh++
-                                        offerUndo("Lançado: ${Money(input.amountCents).format()}") { api.deleteEntry(current.spaceId, id) }
+                                        val statement = current.options.accounts.find { it.id == input.accountId }?.let { statementFor(it, input.date) }
+                                        val place = statement?.let { " na fatura de ${it.name}" }.orEmpty()
+                                        offerUndo("Lançado$place: ${Money(input.amountCents).format()}") { api.deleteEntry(current.spaceId, id) }
                                     }
                                 },
                                 onMore = {
@@ -475,6 +477,12 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 fun Entry.toInput() = EntryInput(
     kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth,
 )
+
+/** Where a purchase goes when nobody chooses the statement. Null when the account is not a card. */
+fun statementFor(account: Account, date: String): Month? {
+    val card = account.card ?: return null
+    return CalendarDate.parse(date)?.let(CardCycle(card.closingDay, card.dueDay)::statementFor)
+}
 
 private val PendingEntry.dueMonth: Month? get() = CalendarDate.parse(entry.date)?.month
 

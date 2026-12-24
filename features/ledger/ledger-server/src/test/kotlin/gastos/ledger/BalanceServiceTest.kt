@@ -79,8 +79,7 @@ class BalanceServiceTest {
         assertEquals(listOf<Long?>(6000, 14000), balances())
 
         val month = ledger.month("home", december)
-        assertEquals(0L, month.expenseCents)
-        assertEquals(0L, month.incomeCents)
+        assertTrue(month.entries.isEmpty())
         assertEquals(listOf(4000L), month.transfers.map { it.amountCents })
         assertTrue(ledger.month("home", december.next()).transfers.isEmpty())
 

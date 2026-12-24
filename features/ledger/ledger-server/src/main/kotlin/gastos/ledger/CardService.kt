@@ -45,18 +45,24 @@ class CardService(private val database: Database) {
 
     suspend fun statement(spaceId: String, cardId: String, month: Month): StatementView = database.transaction { c ->
         val card = c.cards(spaceId).map { it.first }.find { it.id == cardId } ?: throw ApiFailure(404, "Cartão não encontrado")
-        StatementView(
-            summary = c.summary(spaceId, card, month),
-            items = c.statementItems("e.account_id = ? AND i.statement_month = ?", cardId, month.iso),
-            payments = c.transfers("t.to_account_id = ? AND t.statement_month = ?", cardId, month.iso),
-            expected = c.expectedOnCard(spaceId, card, month),
-        )
+        c.statementView(spaceId, card, month)
     }
 
     private companion object {
         const val EXPECTED_MONTHS = 6
     }
 }
+
+internal fun Connection.statementView(spaceId: String, card: Account, month: Month) = StatementView(
+    summary = summary(spaceId, card, month),
+    items = statementItems("e.account_id = ? AND i.statement_month = ?", card.id, month.iso),
+    payments = transfers("t.to_account_id = ? AND t.statement_month = ?", card.id, month.iso),
+    expected = expectedOnCard(spaceId, card, month),
+)
+
+/** The month in which the installment is due. */
+internal fun StatementItem.statementMonth(): Month =
+    checkNotNull(entry.statementMonth?.let(Month::parse)) + (installment - 1)
 
 /** The statements due in the month. A card with nothing on it shows up only while it is active. */
 internal fun Connection.statementsDue(spaceId: String, month: Month): List<StatementSummary> =
@@ -81,7 +87,7 @@ internal fun ResultSet.toAccount(): Account {
 }
 
 /** Each card with whether it is archived. */
-private fun Connection.cards(spaceId: String): List<Pair<Account, Boolean>> = query(
+internal fun Connection.cards(spaceId: String): List<Pair<Account, Boolean>> = query(
     """
     SELECT id, name, closing_day, due_day, archived_at FROM account
     WHERE space_id = ? AND closing_day IS NOT NULL ORDER BY archived_at IS NOT NULL, position, name

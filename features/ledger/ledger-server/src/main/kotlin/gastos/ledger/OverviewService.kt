@@ -21,19 +21,16 @@ class OverviewService(private val database: Database) {
     suspend fun summary(spaceId: String, month: Month): SummaryView = database.transaction { c ->
         val first = month + -(SUMMARY_MONTHS - 1)
         val months = (0 until SUMMARY_MONTHS).map { first + it }
-        val expenses = c.accruedExpenses(spaceId, first, month) + c.expectedCardExpenses(spaceId, months)
+        val expenses = c.accruedExpenses(spaceId, first, month)
         val current = expenses.filter { it.date.month == month }
-        val pending = c.pendingEntries(spaceId, month).filterNot { it.onCard && it.entry.kind == EntryKind.EXPENSE }
+        val pending = c.pendingEntries(spaceId, month).filterNot { it.onCard }
         SummaryView(
             month = month.iso,
-            incomeCents = c.entries(
-                "e.space_id = ? AND e.kind = 'INCOME' AND e.occurred_on >= ? AND e.occurred_on < ?",
-                spaceId, month.iso, month.next().iso,
-            ).sumOf { it.amountCents },
+            incomeCents = c.income(spaceId, month),
             expenseCents = current.sumOf { it.cents },
             pendingIncomeCents = pending.filter { it.entry.kind == EntryKind.INCOME }.sumOf { it.entry.amountCents },
             pendingExpenseCents = pending.filter { it.entry.kind == EntryKind.EXPENSE }.sumOf { it.entry.amountCents },
-            installmentsCents = current.filter { it.isLaterInstallment }.sumOf { it.cents },
+            cardCents = current.filter { it.onCard }.sumOf { it.cents },
             dailyCents = expenses.byDay(month),
             previousDailyCents = expenses.byDay(month.previous()),
             categories = c.categorySummaries(spaceId, month, months, expenses, pending),

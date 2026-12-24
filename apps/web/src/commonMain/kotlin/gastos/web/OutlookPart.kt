@@ -38,12 +38,11 @@ import kotlin.math.abs
 
 private val OutlookMonth.date: Month get() = checkNotNull(Month.parse(month))
 
-private fun OutlookView.leftIn(month: OutlookMonth): Long =
-    month.incomeCents - month.fixedCents - month.installmentsCents - estimateCents
+private val OutlookMonth.leftCents: Long get() = incomeCents - fixedCents - installmentsCents - estimateCents
 
 @Composable
 fun OutlookPanel(outlook: OutlookView, selected: Int, onSelect: (Int) -> Unit) {
-    val left = outlook.months.sumOf(outlook::leftIn)
+    val left = outlook.months.sumOf { it.leftCents }
     val hasIncome = outlook.months.any { it.incomeCents > 0 }
     BigNumber(if (left >= 0) "Deve sobrar em 12 meses" else "Deve faltar em 12 meses", abs(left))
     Text(
@@ -60,8 +59,8 @@ fun OutlookPanel(outlook: OutlookView, selected: Int, onSelect: (Int) -> Unit) {
             StackedMonth(
                 name = month.date.shortName,
                 incomeCents = month.incomeCents,
-                partsCents = listOf(month.fixedCents, month.installmentsCents, outlook.estimateCents),
-                description = "${month.date.label}, ${leftText(outlook.leftIn(month))}",
+                partsCents = listOf(month.fixedCents, month.installmentsCents, month.estimateCents),
+                description = "${month.date.label}, ${leftText(month.leftCents)}",
             )
         },
         selected, onSelect,
@@ -91,7 +90,7 @@ fun OutlookBody(outlook: OutlookView, selected: Int, isWide: Boolean, onAccounts
 /** Each part starts where the previous one ends, down to what is left. */
 @Composable
 private fun MonthDetails(outlook: OutlookView, month: OutlookMonth, onRecurring: () -> Unit) {
-    val left = outlook.leftIn(month)
+    val left = month.leftCents
     val out = month.incomeCents - left
     val scale = maxOf(month.incomeCents, out, 1L).toFloat()
     val colors = chartColors
@@ -104,8 +103,8 @@ private fun MonthDetails(outlook: OutlookView, month: OutlookMonth, onRecurring:
             StepRow("Contas fixas", month.fixedCents, 0f, month.fixedCents / scale, colors.line)
             StepRow("Parcelas", month.installmentsCents, month.fixedCents / scale, month.installmentsCents / scale, colors.second)
             StepRow(
-                "Estimativa", outlook.estimateCents, (month.fixedCents + month.installmentsCents) / scale,
-                outlook.estimateCents / scale, colors.third,
+                "Estimativa", month.estimateCents, (month.fixedCents + month.installmentsCents) / scale,
+                month.estimateCents / scale, colors.third,
             )
             if (left >= 0) {
                 StepRow("Sobra", left, out / scale, left / scale, MaterialTheme.colorScheme.onSurface, isTotal = true)
@@ -147,7 +146,7 @@ private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -
         Section("Saldo no fim de cada mês", "Informe o saldo das contas para ver esta linha", action = { LinkText("Informar", onAccounts) }) {}
         return
     }
-    val balances = outlook.months.runningFold(start) { balance, month -> balance + outlook.leftIn(month) }.drop(1)
+    val balances = outlook.months.runningFold(start) { balance, month -> balance + month.leftCents }.drop(1)
     val points = balances.mapIndexed { index, cents -> ChartPoint(index / (balances.size - 1f), cents) }
     val balance = balances[selected]
     val month = outlook.months[selected].date

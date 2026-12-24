@@ -36,7 +36,9 @@ class RecurringServiceTest {
         return EntryInput(EntryKind.EXPENSE, cents, "Aluguel", date, options.accounts.first().id, category)
     }
 
-    private suspend fun pendingDates(month: Month) = ledger.month("home", month).pending.map { it.entry.date }
+    private suspend fun pending(month: Month, space: String = "home") = database.transaction { it.pendingEntries(space, month) }
+
+    private suspend fun pendingDates(month: Month) = pending(month).map { it.entry.date }
 
     private fun failure(status: Int, block: suspend () -> Unit) =
         assertEquals(status, assertFailsWith<ApiFailure> { runBlocking { block() } }.status)
@@ -47,7 +49,7 @@ class RecurringServiceTest {
         assertEquals(emptyList(), pendingDates(Month(2026, 11)))
         assertEquals(listOf("2026-12-31"), pendingDates(december))
         assertEquals(listOf("2027-02-28"), pendingDates(february))
-        assertEquals(0L, ledger.month("home", december).expenseCents)
+        assertTrue(ledger.month("home", december).entries.isEmpty())
     }
 
     @Test
@@ -69,7 +71,7 @@ class RecurringServiceTest {
 
         val month = ledger.month("home", december)
         assertEquals(listOf(185000L), month.entries.map { it.amountCents })
-        assertTrue(month.pending.isEmpty())
+        assertTrue(pendingDates(december).isEmpty())
         assertEquals(1, pendingDates(january).size)
 
         failure(409) { service.confirm("home", "bia", rent, december, real.copy(entryId = id())) }
@@ -153,14 +155,14 @@ class RecurringServiceTest {
         service.confirm("home", "ana", rent, december, ConfirmInput(id(), input()))
 
         service.saveRule("home", rent, RecurringInput(input(cents = 200000), 1))
-        assertEquals(180000L, ledger.month("home", december).expenseCents)
-        assertEquals(200000L, ledger.month("home", january).pending.single().entry.amountCents)
+        assertEquals(180000L, ledger.month("home", december).entries.sumOf { it.amountCents })
+        assertEquals(200000L, pending(january).single().entry.amountCents)
 
         service.endRule("home", rent, february)
         assertEquals(1, pendingDates(january).size)
         assertEquals(0, pendingDates(february).size)
         assertTrue(service.rules("home").isEmpty())
-        assertEquals(180000L, ledger.month("home", december).expenseCents)
+        assertEquals(180000L, ledger.month("home", december).entries.sumOf { it.amountCents })
 
         service.saveRule("home", rent, RecurringInput(input(), 1))
         assertEquals(1, pendingDates(february).size)
@@ -172,7 +174,7 @@ class RecurringServiceTest {
         val theirs = input("other")
         service.saveRule("home", rent, RecurringInput(mine, 1))
         assertTrue(service.rules("other").isEmpty())
-        assertTrue(ledger.month("other", december).pending.isEmpty())
+        assertTrue(pending(december, "other").isEmpty())
         failure(409) { service.saveRule("other", rent, RecurringInput(theirs, 1)) }
         failure(400) { service.saveRule("other", id(), RecurringInput(mine, 1)) }
         failure(404) { service.endRule("other", rent, december) }

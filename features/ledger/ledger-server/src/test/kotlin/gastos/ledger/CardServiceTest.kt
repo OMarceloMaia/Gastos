@@ -3,7 +3,6 @@ package gastos.ledger
 import gastos.contracts.AccountInput
 import gastos.contracts.BalanceInput
 import gastos.contracts.CardDays
-import gastos.contracts.CardView
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
@@ -66,16 +65,18 @@ class CardServiceTest {
     }
 
     @Test
-    fun countsByStatementOrByPurchase() = runBlocking {
+    fun theMonthShowsAPurchaseOnlyInsideItsStatements() = runBlocking {
         ledger.options("home")
         createCard()
         buy(purchase(10000, installments = 2))
-        assertEquals(0L, ledger.month("home", december, CardView.STATEMENT).expenseCents)
-        assertEquals(5000L, ledger.month("home", january, CardView.STATEMENT).expenseCents)
-        assertEquals(10000L, ledger.month("home", december, CardView.PURCHASE).expenseCents)
-        assertEquals(0L, ledger.month("home", january, CardView.PURCHASE).expenseCents)
-        assertEquals(5000L, ledger.month("home", january).expensesByCategory.single().amountCents)
-        assertEquals(1, ledger.month("home", december).entries.size)
+        val overview = OverviewService(database)
+        assertTrue(ledger.month("home", december).run { entries.isEmpty() && statements.isEmpty() })
+        for (month in listOf(january, february)) {
+            val view = ledger.month("home", month)
+            assertTrue(view.entries.isEmpty())
+            assertEquals(listOf(5000L), view.statements.single().items.map { it.amountCents })
+        }
+        assertEquals(listOf(0L, 5000L, 5000L, 0L), (0..3).map { overview.summary("home", december + it).expenseCents })
     }
 
     @Test
@@ -90,7 +91,9 @@ class CardServiceTest {
         val summary = service.statement("home", card, january).summary
         assertEquals(8000L to 5000L, summary.totalCents to summary.paidCents)
         assertEquals(45000L, balances.balances("home", "2027-01-31").first().balanceCents)
-        assertEquals(8000L, ledger.month("home", january).expenseCents)
+        assertEquals(8000L, OverviewService(database).summary("home", january).expenseCents)
+        // The payment stays with its statement.
+        assertTrue(ledger.month("home", january).run { transfers.isEmpty() && statements.single().payments.size == 1 })
         assertTrue(balances.balances("home", "2027-01-31").none { it.id == card })
     }
 
@@ -115,7 +118,7 @@ class CardServiceTest {
 
         ledger.saveEntry("home", "ana", id, purchase(9000).copy(accountId = bank()))
         assertEquals(0L, total(february))
-        assertEquals(9000L, ledger.month("home", december).expenseCents)
+        assertEquals(9000L, ledger.month("home", december).entries.sumOf { it.amountCents })
 
         ledger.saveEntry("home", "ana", id, purchase(9000))
         ledger.deleteEntry("home", id)
@@ -130,6 +133,9 @@ class CardServiceTest {
         val income = ledger.options("home").categories.first { it.kind == EntryKind.INCOME }.id
         buy(purchase(2500).copy(kind = EntryKind.INCOME, categoryId = income))
         assertEquals(7500L, total(january))
+        val overview = OverviewService(database)
+        assertEquals(0L, overview.summary("home", december).incomeCents)
+        assertEquals(10000L to 2500L, overview.summary("home", january).let { it.expenseCents to it.incomeCents })
     }
 
     @Test
@@ -204,8 +210,7 @@ class CardServiceTest {
         recurring.saveRule("home", id(), RecurringInput(purchase(3990), 1))
         recurring.postOnCards("home", "ana", december)
         recurring.postOnCards("home", "ana", Month(2027, 3))
-        assertEquals(4, (0..3).sumOf { ledger.month("home", december + it).entries.size })
-        assertEquals(0, ledger.month("home", Month(2027, 4)).entries.size)
+        assertEquals(listOf(0, 1, 1, 1, 1, 0), (0..5).map { service.statement("home", card, december + it).items.size })
     }
 
     @Test
@@ -216,12 +221,12 @@ class CardServiceTest {
         val rule = id()
         recurring.saveRule("home", rule, RecurringInput(purchase(3990, date = "2025-01-15"), 1))
         recurring.postOnCards("home", "ana", december)
-        assertEquals(0, ledger.month("home", Month(2026, 11)).entries.size)
-        assertEquals(listOf("2026-12-15"), ledger.month("home", december).entries.map { it.date })
+        assertTrue(service.statement("home", card, december).items.isEmpty())
+        assertEquals(listOf("2026-12-15"), service.statement("home", card, january).items.map { it.entry.date })
 
         recurring.endRule("home", rule, january)
         recurring.postOnCards("home", "ana", february)
-        assertEquals(0, ledger.month("home", january).entries.size)
+        assertEquals(0L, total(february))
         assertEquals(0L, total(Month(2027, 3)))
     }
 
@@ -250,7 +255,7 @@ class CardServiceTest {
         val theirs = id()
         createCard("other", theirs)
         buy(purchase(1000))
-        assertEquals(0L, ledger.month("other", january).expenseCents)
+        assertTrue(ledger.month("other", january).statements.isEmpty())
         assertTrue(service.overview("other", december).single().statements.isEmpty())
         failure(404) { service.statement("other", card, january) }
         failure(400) { buy(purchase(1000).copy(accountId = theirs)) }

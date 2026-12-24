@@ -59,7 +59,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.NoContent, saved.status)
         assertContains(
             client.get("/api/ledger/$space/entries?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
-            "\"expenseCents\":1990",
+            "\"amountCents\":1990",
         )
         assertContains(client.get("/api/ledger/$space/export.csv") { header(HttpHeaders.Cookie, session) }.bodyAsText(), "-19,90")
 
@@ -77,8 +77,7 @@ class ApplicationTest {
         )
         assertEquals(HttpStatusCode.NoContent, client.put("$rule/2027-01/skip") { header(HttpHeaders.Cookie, session) }.status)
         val december = client.get("/api/ledger/$space/entries?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText()
-        assertContains(december, "\"expenseCents\":6990")
-        assertContains(december, "\"pending\":[]")
+        assertContains(december, "\"amountCents\":5000")
 
         val accounts = "/api/ledger/$space/accounts"
         assertEquals(HttpStatusCode.NoContent, put("$accounts/${ids[0]}/balance", """{"balanceCents":100000,"date":"2026-12-24"}"""))
@@ -102,17 +101,17 @@ class ApplicationTest {
             "\"month\":\"2027-02\"",
         )
         assertContains(
-            client.get("/api/ledger/$space/entries?month=2026-12&cards=purchase") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
-            "\"expenseCents\":16990",
+            client.get("/api/ledger/$space/entries?month=2027-01") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "\"totalCents\":5000",
         )
         assertContains(
             client.get("/api/ledger/$space/entries?month=2027-02") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
-            "2027-02-05",
+            "\"installment\":2",
         )
 
         assertContains(
             client.get("/api/ledger/$space/summary?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
-            "\"expenseCents\":11990",
+            "\"expenseCents\":6990",
         )
         assertEquals(
             HttpStatusCode.NoContent,

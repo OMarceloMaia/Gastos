@@ -16,9 +16,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class LedgerServiceTest {
-    private val service = LedgerService(
-        Database.open(Files.createTempDirectory("gastos").resolve("test.db"), mapOf("ledger" to LedgerFeature.migrations)),
+    private val database = Database.open(
+        Files.createTempDirectory("gastos").resolve("test.db"), mapOf("ledger" to LedgerFeature.migrations),
     )
+    private val service = LedgerService(database)
     private val december = Month(2026, 12)
 
     private fun id() = UUID.randomUUID().toString()
@@ -46,9 +47,11 @@ class LedgerServiceTest {
         service.saveEntry("home", "ana", id(), input("home", 888, "2027-01-01"))
 
         val month = service.month("home", december)
-        assertEquals(300000L, month.incomeCents)
-        assertEquals(8050L, month.expenseCents)
-        assertEquals(listOf(5000L, 3050L), month.expensesByCategory.map { it.amountCents })
+        val summary = OverviewService(database).summary("home", december)
+        assertEquals(300000L, summary.incomeCents)
+        assertEquals(8050L, summary.expenseCents)
+        assertEquals(listOf(5000L, 3050L), summary.categories.map { it.amountCents })
+        assertEquals(4, month.entries.size)
         assertEquals("2026-12-31", month.entries.first().date)
         assertEquals("bia", month.entries.first().createdBy)
     }
@@ -80,7 +83,7 @@ class LedgerServiceTest {
         assertEquals(409, assertFailsWith<ApiFailure> { service.saveEntry("bia", "bia", entry, input("bia", 1)) }.status)
         assertEquals(404, assertFailsWith<ApiFailure> { service.deleteEntry("bia", entry) }.status)
         assertEquals(404, assertFailsWith<ApiFailure> { service.archiveAccount("bia", mine.accountId) }.status)
-        assertEquals(1000L, service.month("ana", december).expenseCents)
+        assertEquals(1000L, service.month("ana", december).entries.sumOf { it.amountCents })
     }
 
     @Test

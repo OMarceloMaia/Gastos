@@ -18,14 +18,10 @@ class BudgetService(private val database: Database) {
         val limits = c.limits(spaceId, month)
         val previous = (AVERAGE_MONTHS downTo 1).map { month + -it }
         val spent = c.accruedExpenses(spaceId, previous.first(), previous.last()).groupBy { it.categoryId }
-        val received = c.entries(
-            "e.space_id = ? AND e.kind = 'INCOME' AND e.occurred_on >= ? AND e.occurred_on < ?",
-            spaceId, month.iso, month.next().iso,
-        ).sumOf { it.amountCents }
         val expected = c.pendingEntries(spaceId, month).filter { it.entry.kind == EntryKind.INCOME }.sumOf { it.entry.amountCents }
         BudgetView(
             month = month.iso,
-            incomeCents = received + expected,
+            incomeCents = c.income(spaceId, month) + expected,
             categories = c.query(
                 """
                 SELECT id, name, archived_at FROM category

@@ -1,6 +1,5 @@
 package gastos.ledger
 
-import gastos.contracts.CardView
 import gastos.contracts.RecurrenceAfterDelete
 import gastos.model.CalendarDate
 import gastos.model.Month
@@ -206,8 +205,7 @@ object LedgerFeature : ServerFeature {
 
             get("/entries") {
                 val space = call.updatedSpace()
-                val view = if (call.request.queryParameters["cards"] == "purchase") CardView.PURCHASE else CardView.STATEMENT
-                call.respond(service.month(space, monthOf(call.request.queryParameters["month"]), view))
+                call.respond(service.month(space, monthOf(call.request.queryParameters["month"])))
             }
             put("/entries/{id}") {
                 val user = call.requireUser(context)
