@@ -13,6 +13,7 @@ import gastos.server.Database
 import gastos.server.execute
 import gastos.server.query
 import java.sql.Connection
+import java.util.UUID
 
 /**
  * Entries that repeat. A rule never creates an entry by itself: it only makes one pending in each
@@ -86,6 +87,46 @@ class RecurringService(private val database: Database) {
         }
     }
 
+    /**
+     * Nobody confirms a purchase that repeats on a card, because the card charges it alone. This records the ones
+     * of the current month, and of previous months in which the app was not opened.
+     */
+    suspend fun postOnCards(spaceId: String, userId: String, current: Month) {
+        database.transaction { c ->
+            c.rules(
+                "r.space_id = ? AND a.closing_day IS NOT NULL AND a.archived_at IS NULL AND (r.posted_until IS NULL OR r.posted_until < ?)",
+                spaceId, current.iso,
+            ).forEach { rule -> c.post(rule, spaceId, userId, current) }
+        }
+    }
+
+    private fun Connection.post(rule: RecurringRule, spaceId: String, userId: String, current: Month) {
+        val (posted, ended) = query("SELECT posted_until, last_month FROM recurring_rule WHERE id = ?", rule.id) {
+            it.getString(1) to it.getString(2)
+        }.single()
+        // A rule that is new here starts now, even when its first date is old: nobody expects past statements to change.
+        val done = posted ?: query("SELECT MAX(month) FROM recurring_occurrence WHERE rule_id = ? AND month <= ?", rule.id, current.iso) {
+            it.getString(1)
+        }.single() ?: current.previous().iso
+        val author = query(
+            """
+            SELECT e.created_by FROM recurring_occurrence o JOIN entry e ON e.id = o.entry_id
+            WHERE o.rule_id = ? ORDER BY o.month DESC LIMIT 1
+            """,
+            rule.id,
+        ) { it.getString(1) }.firstOrNull() ?: userId
+
+        generateSequence(checkNotNull(Month.parse(done)).next()) { it.next() }.takeWhile { it <= current }
+            .filter { rule.isDueIn(it) && (ended == null || it.iso <= ended) }
+            .filter { query("SELECT 1 FROM recurring_occurrence WHERE rule_id = ? AND month = ?", rule.id, it.iso) { true }.isEmpty() }
+            .forEach { month ->
+                val id = UUID.randomUUID().toString()
+                putEntry(spaceId, author, id, rule.entry.copy(date = month.day(rule.firstDue().day).iso))
+                setOccurrence(rule.id, month, id)
+            }
+        execute("UPDATE recurring_rule SET posted_until = ? WHERE id = ?", current.iso, rule.id)
+    }
+
     suspend fun skip(spaceId: String, ruleId: String, month: Month) = database.transaction { c ->
         c.requireDue(spaceId, ruleId, month)
         if (c.pendingEntries(spaceId, month).none { it.ruleId == ruleId }) {
@@ -126,15 +167,18 @@ internal fun Connection.endRule(spaceId: String, id: String, from: Month): Int =
     from.previous().iso, id, spaceId,
 )
 
-/** What is due in the month and was neither confirmed nor skipped. Deleting a confirmed entry makes it pending again. */
+/**
+ * What is due in the month and was neither confirmed nor skipped. Deleting a confirmed entry makes it pending again,
+ * except on a card. There, only the months that were not recorded yet are expected.
+ */
 internal fun Connection.pendingEntries(spaceId: String, month: Month): List<PendingEntry> = rules(
     """
     r.space_id = ? AND (r.last_month IS NULL OR r.last_month >= ?) AND NOT EXISTS (
         SELECT 1 FROM recurring_occurrence o LEFT JOIN entry e ON e.id = o.entry_id
-        WHERE o.rule_id = r.id AND o.month = ? AND (o.entry_id IS NULL OR e.deleted_at IS NULL)
-    )
+        WHERE o.rule_id = r.id AND o.month = ? AND (o.entry_id IS NULL OR e.deleted_at IS NULL OR a.closing_day IS NOT NULL)
+    ) AND (a.closing_day IS NULL OR (a.archived_at IS NULL AND r.posted_until < ?))
     """,
-    spaceId, month.iso, month.iso,
+    spaceId, month.iso, month.iso, month.iso,
 ).filter { it.isDueIn(month) }.map { rule ->
     val due = month.day(rule.firstDue().day)
     PendingEntry(rule.id, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName, rule.onCard)

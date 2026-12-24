@@ -159,7 +159,7 @@ private fun QuickEntryForm(
         Button(enabled = !runner.running, onClick = save, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             Text("Lançar hoje")
         }
-        LinkText("Outra data, parcelas, receita ou transferência", {
+        LinkText("Outra data, parcelas, repetição ou receita", {
             onMore(FormMode.NewEntry(amount = amount, description = description, categoryId = categoryId, accountId = accountId))
         })
     }

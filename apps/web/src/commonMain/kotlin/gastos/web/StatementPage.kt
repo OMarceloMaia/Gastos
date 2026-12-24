@@ -26,6 +26,7 @@ import gastos.contracts.Account
 import gastos.contracts.Entry
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
+import gastos.contracts.PendingEntry
 import gastos.contracts.StatementSummary
 import gastos.contracts.StatementView
 import gastos.contracts.Transfer
@@ -46,6 +47,7 @@ fun StatementPage(
     version: Int,
     onMonth: (Month) -> Unit,
     onOpenEntry: (Entry) -> Unit,
+    onOpenExpected: (PendingEntry) -> Unit,
     onPayment: (StatementPayment) -> Unit,
     onBack: () -> Unit,
     onSessionEnded: () -> Unit,
@@ -90,7 +92,7 @@ fun StatementPage(
     }
 
     Text("Compras", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
-    if (view.items.isEmpty()) Text("Nenhuma compra nesta fatura.")
+    if (view.items.isEmpty()) Text("Nenhuma compra lançada nesta fatura.")
     Column(Modifier.fillMaxWidth()) {
         view.items.forEach { item ->
             val entry = item.entry
@@ -105,6 +107,29 @@ fun StatementPage(
                 onClick = { onOpenEntry(entry) },
             )
             HorizontalDivider()
+        }
+    }
+
+    if (view.expected.isNotEmpty()) {
+        Text("Vai entrar sozinho", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Compras que se repetem neste cartão. O valor já está no total acima.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Column(Modifier.fillMaxWidth()) {
+            view.expected.forEach { pending ->
+                LedgerRow(
+                    title = pending.entry.description.ifEmpty { pending.categoryName },
+                    details = listOfNotNull(
+                        CalendarDate.parse(pending.entry.date)?.format(),
+                        pending.categoryName.takeIf { pending.entry.description.isNotEmpty() },
+                    ),
+                    amount = (if (pending.entry.kind == EntryKind.INCOME) "-" else "") + Money(pending.entry.amountCents).format(),
+                    onClick = { onOpenExpected(pending) },
+                )
+                HorizontalDivider()
+            }
         }
     }
 
@@ -134,7 +159,9 @@ class StatementPayment private constructor(
 ) {
     companion object {
         fun of(statement: StatementSummary) = StatementPayment(
-            statement.cardId, statement.cardName, checkNotNull(Month.parse(statement.month)), statement.remainingCents, null,
+            statement.cardId, statement.cardName, checkNotNull(Month.parse(statement.month)),
+            // Someone paying ahead only owes what was already bought.
+            (statement.remainingCents - statement.expectedCents).takeIf { it > 0 } ?: statement.remainingCents, null,
         )
 
         /** Null when the transfer does not pay a statement. */

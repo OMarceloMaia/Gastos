@@ -35,6 +35,7 @@ class OverviewServiceTest {
     private val budgets = BudgetService(database)
     private val card = id()
     private val december = Month(2026, 12)
+    private val january = Month(2027, 1)
     private val today = checkNotNull(CalendarDate.parse("2026-12-24"))
 
     private fun id() = UUID.randomUUID().toString()
@@ -98,19 +99,25 @@ class OverviewServiceTest {
         save(input(74230, onCard = true))
         save(input(1000, date = "2026-12-26"))
 
+        recurring.postOnCards("home", "ana", december)
+
         val forecast = service.forecast("home", today, 30)
         assertEquals(284510L, forecast.balanceCents)
         assertEquals(
             listOf(
                 "2026-12-24" to 284510L, "2026-12-26" to 283510L, "2026-12-28" to 271520L,
-                "2027-01-05" to 891520L, "2027-01-10" to 817290L,
+                "2027-01-05" to 891520L, "2027-01-10" to 813300L,
             ),
             forecast.points.map { it.date to it.balanceCents },
         )
-        assertEquals(listOf(false, true, false), forecast.pending.map { it.onCard })
+        // What is on the card only shows up in its statement.
+        assertEquals(listOf(11990L, 620000L), forecast.pending.map { it.entry.amountCents })
         assertEquals("2027-01-10", forecast.statements.single().dueDate)
-        assertEquals("2027-01" to 74230L, forecast.upcomingStatements.first().let { it.month to it.amountCents })
-        assertEquals(6, forecast.upcomingStatements.size)
+        assertEquals(listOf(78220L, 3990L, 3990L, 3990L, 3990L, 3990L), forecast.upcomingStatements.map { it.amountCents })
+
+        val summary = service.summary("home", january)
+        assertEquals(3990L, summary.expenseCents)
+        assertEquals(11990L, summary.pendingExpenseCents)
     }
 
     @Test

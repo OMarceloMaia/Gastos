@@ -161,17 +161,68 @@ class CardServiceTest {
     }
 
     @Test
-    fun subscriptionOnTheCardGoesToTheStatement() = runBlocking {
+    fun subscriptionOnTheCardOnlyLivesInTheStatements() = runBlocking {
         ledger.options("home")
         createCard()
-        val rule = id()
         val recurring = RecurringService(database)
-        recurring.saveRule("home", rule, RecurringInput(purchase(3990), 1))
-        val pending = ledger.month("home", december).pending.single()
-        assertTrue(pending.onCard)
-        recurring.confirm("home", "ana", rule, december, ConfirmInput(id(), pending.entry))
-        assertEquals(3990L, total(january))
+        val rule = id()
+        val first = purchase(3990)
+        recurring.saveRule("home", rule, RecurringInput(first, 1))
+        recurring.confirm("home", "ana", rule, december, ConfirmInput(id(), first))
+        recurring.postOnCards("home", "bia", december)
+        recurring.postOnCards("home", "bia", december)
+
+        // December 24 is on the January statement, January 24 on the February one, and so on.
+        assertEquals(listOf(0L, 3990L, 3990L, 3990L), (0..3).map { total(december + it) })
+        assertEquals(1, service.statement("home", card, january).items.size)
+        val next = service.statement("home", card, february)
+        assertTrue(next.items.isEmpty())
+        assertEquals(listOf("2027-01-24"), next.expected.map { it.entry.date })
+        assertEquals(3990L, next.summary.expectedCents)
+        assertEquals(6, service.overview("home", january).single().statements.size)
+
+        // The month turns and it becomes a purchase, without anyone confirming it.
+        recurring.postOnCards("home", "bia", january)
+        val posted = service.statement("home", card, february)
+        assertTrue(posted.expected.isEmpty())
+        assertEquals(listOf("2027-01-24" to "ana"), posted.items.map { it.entry.date to it.entry.createdBy })
+        assertEquals(3990L, posted.summary.totalCents)
+
+        // Deleted ones do not come back.
+        ledger.deleteEntry("home", posted.items.single().entry.id)
+        recurring.postOnCards("home", "bia", january)
+        assertEquals(0L, total(february))
+        assertEquals(3990L, total(Month(2027, 3)))
         failure(400) { recurring.saveRule("home", id(), RecurringInput(purchase(3990, installments = 2), 1)) }
+    }
+
+    @Test
+    fun catchesUpWithMonthsInWhichNobodyOpenedTheApp() = runBlocking {
+        ledger.options("home")
+        createCard()
+        val recurring = RecurringService(database)
+        recurring.saveRule("home", id(), RecurringInput(purchase(3990), 1))
+        recurring.postOnCards("home", "ana", december)
+        recurring.postOnCards("home", "ana", Month(2027, 3))
+        assertEquals(4, (0..3).sumOf { ledger.month("home", december + it).entries.size })
+        assertEquals(0, ledger.month("home", Month(2027, 4)).entries.size)
+    }
+
+    @Test
+    fun anOldFirstDateDoesNotFillPastStatements() = runBlocking {
+        ledger.options("home")
+        createCard()
+        val recurring = RecurringService(database)
+        val rule = id()
+        recurring.saveRule("home", rule, RecurringInput(purchase(3990, date = "2025-01-15"), 1))
+        recurring.postOnCards("home", "ana", december)
+        assertEquals(0, ledger.month("home", Month(2026, 11)).entries.size)
+        assertEquals(listOf("2026-12-15"), ledger.month("home", december).entries.map { it.date })
+
+        recurring.endRule("home", rule, january)
+        recurring.postOnCards("home", "ana", february)
+        assertEquals(0, ledger.month("home", january).entries.size)
+        assertEquals(0L, total(Month(2027, 3)))
     }
 
     @Test

@@ -233,7 +233,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                             filter = EntriesFilter()
                                             outlookMonth = 0
                                         },
-                                        month = month,
+                                        // The forecast always starts today.
+                                        month = month.takeIf { tab != MonthTab.FORECAST },
+                                        currentMonth = platform.today().month,
                                         onMonth = {
                                             month = it
                                             filter = filter.copy(day = null)
@@ -422,6 +424,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 api, platform.today(), current.spaceId, shown.cardId, shown.month, refresh,
                                 onMonth = { page = shown.copy(month = it) },
                                 onOpenEntry = { page = Page.FormPage(FormMode.EditEntry(it), back = shown) },
+                                onOpenExpected = { pending ->
+                                    pending.dueMonth?.let { page = Page.FormPage(FormMode.ConfirmPending(pending, it), back = shown) }
+                                },
                                 onPayment = { page = Page.PaymentPage(it, back = shown) },
                                 onBack = { goTo(shown.back) },
                                 onSessionEnded = onLoggedOut,

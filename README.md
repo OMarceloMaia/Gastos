@@ -49,6 +49,8 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - The estimate for the next months is the average of the last three closed ones, leaving out recurring entries and installments.
 - The Summary counts one installment a month, from the purchase on. The Forecast follows the money: a card purchase
   only leaves the bank when its statement is due.
+- What repeats on a credit card is never confirmed by hand. It is recorded when its month begins, and until then it shows up
+  only as expected inside the statements, so the same amount never appears twice.
 - Deleting an entry that confirmed a recurring rule can put the month back as pending, close the month or end the rule.
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.

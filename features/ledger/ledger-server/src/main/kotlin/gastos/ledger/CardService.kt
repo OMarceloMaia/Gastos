@@ -4,9 +4,11 @@ import gastos.contracts.Account
 import gastos.contracts.CardDays
 import gastos.contracts.CardOverview
 import gastos.contracts.EntryKind
+import gastos.contracts.PendingEntry
 import gastos.contracts.StatementItem
 import gastos.contracts.StatementSummary
 import gastos.contracts.StatementView
+import gastos.model.CalendarDate
 import gastos.model.CardCycle
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -33,7 +35,10 @@ class CardService(private val database: Database) {
                 """,
                 card.id, card.id,
             ) { checkNotNull(Month.parse(it.getString(1))) }
-            val statements = months.map { c.summary(card, it) }.filter { it.month >= from.iso || it.totalCents > it.paidCents }
+            // Recurring purchases go on forever, so only the next statements show them.
+            val expected = (0 until EXPECTED_MONTHS).map { from + it }.filter { c.expectedOnCard(spaceId, card, it).isNotEmpty() }
+            val statements = (months + expected).distinct().sorted().map { c.summary(spaceId, card, it) }
+                .filter { it.month >= from.iso || it.totalCents > it.paidCents }
             CardOverview(card, statements).takeUnless { archived && statements.isEmpty() }
         }
     }
@@ -41,16 +46,21 @@ class CardService(private val database: Database) {
     suspend fun statement(spaceId: String, cardId: String, month: Month): StatementView = database.transaction { c ->
         val card = c.cards(spaceId).map { it.first }.find { it.id == cardId } ?: throw ApiFailure(404, "Cartão não encontrado")
         StatementView(
-            summary = c.summary(card, month),
+            summary = c.summary(spaceId, card, month),
             items = c.statementItems("e.account_id = ? AND i.statement_month = ?", cardId, month.iso),
             payments = c.transfers("t.to_account_id = ? AND t.statement_month = ?", cardId, month.iso),
+            expected = c.expectedOnCard(spaceId, card, month),
         )
+    }
+
+    private companion object {
+        const val EXPECTED_MONTHS = 6
     }
 }
 
 /** The statements due in the month. A card with nothing on it shows up only while it is active. */
 internal fun Connection.statementsDue(spaceId: String, month: Month): List<StatementSummary> =
-    cards(spaceId).map { (card, archived) -> summary(card, month) to archived }
+    cards(spaceId).map { (card, archived) -> summary(spaceId, card, month) to archived }
         .filterNot { (summary, archived) -> archived && summary.totalCents == 0L && summary.paidCents == 0L }
         .map { it.first }
 
@@ -79,14 +89,26 @@ private fun Connection.cards(spaceId: String): List<Pair<Account, Boolean>> = qu
     spaceId,
 ) { it.toAccount() to (it.getString("archived_at") != null) }
 
-private fun Connection.summary(card: Account, month: Month): StatementSummary {
+/** What repeats on the card and should be on the statement, although it was not recorded yet. */
+internal fun Connection.expectedOnCard(spaceId: String, card: Account, statement: Month): List<PendingEntry> {
+    val cycle = checkNotNull(card.card).let { CardCycle(it.closingDay, it.dueDay) }
+    // A purchase is never due more than two months later.
+    return (2 downTo 0).flatMap { pendingEntries(spaceId, statement + -it) }.filter {
+        it.entry.accountId == card.id && cycle.statementFor(checkNotNull(CalendarDate.parse(it.entry.date))) == statement
+    }
+}
+
+private fun Connection.summary(spaceId: String, card: Account, month: Month): StatementSummary {
     val days = checkNotNull(card.card)
     val cycle = CardCycle(days.closingDay, days.dueDay)
     // An income on a card is a refund, so it lowers the statement.
-    val total = statementItems("e.account_id = ? AND i.statement_month = ?", card.id, month.iso)
-        .sumOf { if (it.entry.kind == EntryKind.EXPENSE) it.amountCents else -it.amountCents }
+    fun signed(kind: EntryKind, cents: Long) = if (kind == EntryKind.EXPENSE) cents else -cents
+    val recorded = statementItems("e.account_id = ? AND i.statement_month = ?", card.id, month.iso)
+        .sumOf { signed(it.entry.kind, it.amountCents) }
+    val expected = expectedOnCard(spaceId, card, month).sumOf { signed(it.entry.kind, it.entry.amountCents) }
     val paid = transfers("t.to_account_id = ? AND t.statement_month = ?", card.id, month.iso).sumOf { it.amountCents }
     return StatementSummary(
-        card.id, card.name, month.iso, cycle.closingDate(month).iso, cycle.dueDate(month).iso, total, paid,
+        card.id, card.name, month.iso, cycle.closingDate(month).iso, cycle.dueDate(month).iso,
+        totalCents = recorded + expected, paidCents = paid, expectedCents = expected,
     )
 }

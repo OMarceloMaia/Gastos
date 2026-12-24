@@ -24,6 +24,7 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import java.time.YearMonth
 
 object LedgerFeature : ServerFeature {
     override val id = "ledger"
@@ -159,6 +160,8 @@ object LedgerFeature : ServerFeature {
             )
             """,
         ),
+        // The last month whose purchases were already put on the card. Only matters for rules on a card.
+        Migration(6, "ALTER TABLE recurring_rule ADD COLUMN posted_until TEXT"),
     )
 
     override fun Route.routes(context: ServerContext) {
@@ -171,6 +174,12 @@ object LedgerFeature : ServerFeature {
         val budgets = BudgetService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
+
+        /** For reads that depend on the cards. The recurring purchases of the month are recorded on the first one. */
+        suspend fun ApplicationCall.updatedSpace(): String {
+            val user = requireUser(context)
+            return requireSpace(context, user).also { recurring.postOnCards(it, user.id, YearMonth.now().let { now -> Month(now.year, now.monthValue) }) }
+        }
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
         fun dateOf(text: String?): CalendarDate = CalendarDate.parse(text.orEmpty()) ?: throw ApiFailure(400, "Data inválida")
         fun monthOf(text: String?): Month = Month.parse(text.orEmpty()) ?: throw ApiFailure(400, "Mês inválido")
@@ -196,7 +205,7 @@ object LedgerFeature : ServerFeature {
             }
 
             get("/entries") {
-                val space = call.space()
+                val space = call.updatedSpace()
                 val view = if (call.request.queryParameters["cards"] == "purchase") CardView.PURCHASE else CardView.STATEMENT
                 call.respond(service.month(space, monthOf(call.request.queryParameters["month"]), view))
             }
@@ -218,10 +227,10 @@ object LedgerFeature : ServerFeature {
             }
 
             get("/summary") {
-                call.respond(overview.summary(call.space(), monthOf(call.request.queryParameters["month"])))
+                call.respond(overview.summary(call.updatedSpace(), monthOf(call.request.queryParameters["month"])))
             }
-            get("/outlook") { call.respond(outlook.outlook(call.space(), dateOf(call.request.queryParameters["today"]))) }
-            get("/budget") { call.respond(budgets.budget(call.space(), monthOf(call.request.queryParameters["month"]))) }
+            get("/outlook") { call.respond(outlook.outlook(call.updatedSpace(), dateOf(call.request.queryParameters["today"]))) }
+            get("/budget") { call.respond(budgets.budget(call.updatedSpace(), monthOf(call.request.queryParameters["month"]))) }
             put("/budget") {
                 budgets.saveBudget(call.space(), monthOf(call.request.queryParameters["from"]), call.receive())
                 call.respond(HttpStatusCode.NoContent)
@@ -229,19 +238,19 @@ object LedgerFeature : ServerFeature {
             get("/forecast") {
                 val today = dateOf(call.request.queryParameters["today"])
                 val days = call.request.queryParameters["days"]?.toIntOrNull()?.takeIf { it in 1..120 } ?: throw ApiFailure(400, "Período inválido")
-                call.respond(overview.forecast(call.space(), today, days))
+                call.respond(overview.forecast(call.updatedSpace(), today, days))
             }
-            get("/search") { call.respond(overview.search(call.space(), call.request.queryParameters["text"].orEmpty())) }
+            get("/search") { call.respond(overview.search(call.updatedSpace(), call.request.queryParameters["text"].orEmpty())) }
 
             get("/cards") {
-                call.respond(cards.overview(call.space(), monthOf(call.request.queryParameters["from"])))
+                call.respond(cards.overview(call.updatedSpace(), monthOf(call.request.queryParameters["from"])))
             }
             get("/cards/{id}/statements/{month}") {
-                call.respond(cards.statement(call.space(), call.itemId(), monthOf(call.parameters["month"])))
+                call.respond(cards.statement(call.updatedSpace(), call.itemId(), monthOf(call.parameters["month"])))
             }
 
             get("/balances") {
-                call.respond(balances.balances(call.space(), call.request.queryParameters["date"].orEmpty()))
+                call.respond(balances.balances(call.updatedSpace(), call.request.queryParameters["date"].orEmpty()))
             }
             put("/accounts/{id}/balance") {
                 balances.setBalance(call.space(), call.itemId(), call.receive())
@@ -258,7 +267,7 @@ object LedgerFeature : ServerFeature {
                 call.respond(HttpStatusCode.NoContent)
             }
 
-            get("/recurring") { call.respond(recurring.rules(call.space())) }
+            get("/recurring") { call.respond(recurring.rules(call.updatedSpace())) }
             put("/recurring/{id}") {
                 recurring.saveRule(call.space(), call.itemId(), call.receive())
                 call.respond(HttpStatusCode.NoContent)
@@ -284,7 +293,7 @@ object LedgerFeature : ServerFeature {
             }
 
             get("/export.csv") {
-                val csv = service.exportCsv(call.space())
+                val csv = service.exportCsv(call.updatedSpace())
                 call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"gastos.csv\"")
                 call.respondText(csv, ContentType.Text.CSV.withCharset(Charsets.UTF_8))
             }

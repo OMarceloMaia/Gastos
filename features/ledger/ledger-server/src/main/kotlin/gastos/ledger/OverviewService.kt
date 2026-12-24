@@ -20,10 +20,10 @@ class OverviewService(private val database: Database) {
 
     suspend fun summary(spaceId: String, month: Month): SummaryView = database.transaction { c ->
         val first = month + -(SUMMARY_MONTHS - 1)
-        val expenses = c.accruedExpenses(spaceId, first, month)
-        val current = expenses.filter { it.date.month == month }
-        val pending = c.pendingEntries(spaceId, month)
         val months = (0 until SUMMARY_MONTHS).map { first + it }
+        val expenses = c.accruedExpenses(spaceId, first, month) + c.expectedCardExpenses(spaceId, months)
+        val current = expenses.filter { it.date.month == month }
+        val pending = c.pendingEntries(spaceId, month).filterNot { it.onCard && it.entry.kind == EntryKind.EXPENSE }
         SummaryView(
             month = month.iso,
             incomeCents = c.entries(
@@ -84,8 +84,8 @@ class OverviewService(private val database: Database) {
     ): List<CategorySummary> {
         val limits = limits(spaceId, month)
         val expected = pending.filter { it.entry.kind == EntryKind.EXPENSE }.groupBy { it.entry.categoryId }
-        val spent = expenses.groupBy { it.entry.categoryId }
-        val shown = limits.keys + expected.keys + expenses.filter { it.date.month == month }.map { it.entry.categoryId }
+        val spent = expenses.groupBy { it.categoryId }
+        val shown = limits.keys + expected.keys + expenses.filter { it.date.month == month }.map { it.categoryId }
         val names = categoryNames(spaceId)
         return shown.map { id ->
             val history = months.map { each -> spent[id].orEmpty().filter { it.date.month == each }.sumOf { it.cents } }
@@ -111,7 +111,6 @@ class OverviewService(private val database: Database) {
     private companion object {
         const val SUMMARY_MONTHS = 6
         const val STATEMENT_MONTHS = 6
-
         const val SEARCH_LIMIT = 100
     }
 }

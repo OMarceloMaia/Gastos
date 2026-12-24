@@ -48,7 +48,8 @@ fun RecurringPage(
         TextButton(onClick = onBack) { Text("Voltar") }
     }
     Text(
-        "Espaço: $spaceName. Cada item aparece como previsto no mês do vencimento e só conta como gasto ou receita depois que você confirma.",
+        "Espaço: $spaceName. Cada item aparece em Previstos e só conta como gasto ou receita depois que você confirma. " +
+            "No cartão não precisa confirmar: ele entra sozinho na fatura.",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Button(onClick = { onOpen(FormMode.NewRule) }) { Text("Nova recorrência") }

@@ -17,7 +17,7 @@ class BudgetService(private val database: Database) {
     suspend fun budget(spaceId: String, month: Month): BudgetView = database.transaction { c ->
         val limits = c.limits(spaceId, month)
         val previous = (AVERAGE_MONTHS downTo 1).map { month + -it }
-        val spent = c.accruedExpenses(spaceId, previous.first(), previous.last()).groupBy { it.entry.categoryId }
+        val spent = c.accruedExpenses(spaceId, previous.first(), previous.last()).groupBy { it.categoryId }
         val received = c.entries(
             "e.space_id = ? AND e.kind = 'INCOME' AND e.occurred_on >= ? AND e.occurred_on < ?",
             spaceId, month.iso, month.next().iso,

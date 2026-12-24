@@ -23,7 +23,9 @@ internal class Projection(
 
 internal fun Connection.projection(spaceId: String, today: CalendarDate, end: CalendarDate): Projection {
     val months = generateSequence(today.month + -LATE_MONTHS) { it.next() }.takeWhile { it <= end.month }.toList()
-    val pending = months.flatMap { pendingEntries(spaceId, it) }.filter { it.entry.date <= end.iso }.sortedBy { it.entry.date }
+    val pending = months.flatMap { pendingEntries(spaceId, it) }
+        // A purchase on a card only leaves the accounts through a statement, which already counts it.
+        .filter { !it.onCard && it.entry.date <= end.iso }.sortedBy { it.entry.date }
     val statements = months.flatMap { statementsDue(spaceId, it) }
         .filter { it.totalCents > it.paidCents && it.dueDate <= end.iso }.sortedBy { it.dueDate }
 
@@ -31,8 +33,7 @@ internal fun Connection.projection(spaceId: String, today: CalendarDate, end: Ca
     fun change(date: String, cents: Long) {
         changes.merge(maxOf(date, today.iso), cents, Long::plus)
     }
-    // What is still pending on a card only leaves the bank through a statement.
-    pending.filterNot { it.onCard }.forEach {
+    pending.forEach {
         change(it.entry.date, if (it.entry.kind == EntryKind.INCOME) it.entry.amountCents else -it.entry.amountCents)
     }
     statements.forEach { change(it.dueDate, it.paidCents - it.totalCents) }

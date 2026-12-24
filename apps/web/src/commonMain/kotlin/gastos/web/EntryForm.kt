@@ -66,8 +66,10 @@ enum class EntryType(val label: String) {
     TRANSFER("Transferência"),
 }
 
-private enum class Repeat(val label: String, val months: Int) {
-    NEVER("Não repete", 0),
+/** A purchase in installments never repeats, so it is a single choice. */
+private enum class Frequency(val label: String, val months: Int) {
+    ONCE("Uma vez", 0),
+    INSTALLMENTS("Parcelado", 0),
     MONTHLY("Todo mês", 1),
     YEARLY("Todo ano", 12),
 }
@@ -109,16 +111,17 @@ fun EntryForm(
     }
     var categoryId by remember { mutableStateOf(initial?.input?.categoryId ?: started?.categoryId) }
     var accountId by remember { mutableStateOf(initial?.input?.accountId ?: started?.accountId ?: options.accounts.firstOrNull()?.id) }
-    var installments by remember { mutableStateOf((initial?.input?.installments ?: 1).toString()) }
+    var installments by remember { mutableStateOf(initial?.input?.installments?.takeIf { it > 1 }?.toString().orEmpty()) }
     var paidInstallments by remember { mutableStateOf((initial?.input?.paidInstallments ?: 0).toString()) }
     // Null follows the card days. Banks sometimes put a purchase on another statement, so it can be changed.
     var chosenStatement by remember { mutableStateOf(initial?.input?.statementMonth?.let(Month::parse)) }
-    var repeat by remember {
+    var chosenFrequency by remember {
         mutableStateOf(
             when {
-                mode is FormMode.EditRule && mode.rule.intervalMonths == 12 -> Repeat.YEARLY
-                isRule -> Repeat.MONTHLY
-                else -> Repeat.NEVER
+                mode is FormMode.EditRule && mode.rule.intervalMonths == 12 -> Frequency.YEARLY
+                isRule -> Frequency.MONTHLY
+                (initial?.input?.installments ?: 1) > 1 -> Frequency.INSTALLMENTS
+                else -> Frequency.ONCE
             },
         )
     }
@@ -132,21 +135,29 @@ fun EntryForm(
     val cycle = accounts.find { it.id == accountId }?.card?.let { CardCycle(it.closingDay, it.dueDay) }
     // The days of an archived card are unknown here, but its purchases can still be edited.
     val onCard = cycle != null || (initial?.onCard == true && accountId == initial.input.accountId)
-    val canSplit = onCard && !isRule && mode !is FormMode.ConfirmPending
-    val count = installments.toIntOrNull() ?: 0
+    val frequencies = when {
+        isRule -> listOf(Frequency.MONTHLY, Frequency.YEARLY)
+        mode is FormMode.NewEntry -> if (onCard) Frequency.entries else Frequency.entries - Frequency.INSTALLMENTS
+        mode is FormMode.EditEntry && onCard && !mode.entry.isRecurring -> listOf(Frequency.ONCE, Frequency.INSTALLMENTS)
+        else -> emptyList()
+    }
+    // The account may have changed after the choice.
+    val frequency = chosenFrequency.takeIf { it in frequencies } ?: frequencies.firstOrNull() ?: Frequency.ONCE
+    val isSplit = frequency == Frequency.INSTALLMENTS
+    val count = if (isSplit) installments.toIntOrNull() ?: 0 else 1
 
     suspend fun send(input: EntryInput, month: Month) = when (mode) {
-        is FormMode.NewEntry -> if (repeat == Repeat.NEVER || input.installments > 1) {
+        is FormMode.NewEntry -> if (frequency.months == 0) {
             api.saveEntry(spaceId, newEntryId, input)
         } else {
-            api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), repeat.months))
+            api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), frequency.months))
             api.confirmRecurring(spaceId, newRuleId, month, ConfirmInput(newEntryId, input))
         }
         is FormMode.EditEntry -> api.saveEntry(spaceId, mode.entry.id, input)
         is FormMode.ConfirmPending ->
             api.confirmRecurring(spaceId, mode.pending.ruleId, mode.month, ConfirmInput(newEntryId, input))
-        FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, repeat.months))
-        is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, repeat.months))
+        FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, frequency.months))
+        is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, frequency.months))
     }
 
     val save: () -> Unit = {
@@ -159,12 +170,12 @@ fun EntryForm(
             day == null -> runner.error = "Informe a data no formato dia/mês/ano"
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
-            canSplit && count < 1 -> runner.error = "Informe em quantas parcelas foi a compra"
+            isSplit && count !in 2..48 -> runner.error = "Informe em quantas parcelas foi a compra, de 2 a 48"
             else -> runner.run {
                 val input = EntryInput(
                     kind, money.cents, description, day.iso, account, category,
-                    installments = if (canSplit) count else 1,
-                    paidInstallments = if (canSplit && count > 1) paidInstallments.toIntOrNull() ?: 0 else 0,
+                    installments = count,
+                    paidInstallments = if (isSplit) paidInstallments.toIntOrNull() ?: 0 else 0,
                     statementMonth = chosenStatement?.iso.takeIf { onCard && !isRule },
                 )
                 send(input, day.month)
@@ -218,35 +229,38 @@ fun EntryForm(
         if (it.id != accountId) chosenStatement = null
         accountId = it.id
     }
-    if (canSplit) {
-        Field("Parcelas", installments, keyboard = KeyboardType.Number) { installments = it.filter(Char::isDigit).take(2) }
+    if (frequencies.isNotEmpty()) {
+        Text(if (onCard && !isRule) "Como foi a compra" else "Repetição", style = MaterialTheme.typography.titleSmall)
+        Choices(frequencies, frequency, { it.label }) { chosenFrequency = it }
+    }
+    if (isSplit) {
+        Field("Número de parcelas", installments, keyboard = KeyboardType.Number) { installments = it.filter(Char::isDigit).take(2) }
         val money = Money.parse(amount)
-        if (count > 1) {
-            if (money != null && money.cents >= count && count <= 48) {
-                Text("${count}x de ${money.split(count).first().format()}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Field("Parcelas pagas antes de usar este app", paidInstallments, keyboard = KeyboardType.Number) {
-                paidInstallments = it.filter(Char::isDigit).take(2)
-            }
+        if (money != null && count in 2..48 && money.cents >= count) {
+            Text("${count}x de ${money.split(count).first().format()}", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Field("Parcelas pagas antes de usar este app", paidInstallments, keyboard = KeyboardType.Number) {
+            paidInstallments = it.filter(Char::isDigit).take(2)
+        }
+    }
+    if (onCard && frequency.months > 0) {
+        Text(
+            "Entra sozinho na fatura ${if (frequency == Frequency.MONTHLY) "de cada mês" else "uma vez por ano"}, sem precisar confirmar.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     val purchaseDate = CalendarDate.parseTyped(date)
     if (cycle != null && !isRule && purchaseDate != null) {
         val expected = cycle.statementFor(purchaseDate)
         val selected = chosenStatement ?: expected
         Text(
-            if (canSplit && count > 1) "Primeira parcela na fatura de" else "Entra na fatura de",
+            if (isSplit) "Primeira parcela na fatura de" else "Entra na fatura de",
             style = MaterialTheme.typography.titleSmall,
         )
         Choices(listOf(expected.previous(), expected, expected.next()).withItem(selected) { it.iso }, selected, { it.label }) {
             chosenStatement = it.takeIf { month -> month != expected }
         }
     }
-    if (isRule || mode is FormMode.NewEntry && !(canSplit && count > 1)) {
-        Text("Repetição", style = MaterialTheme.typography.titleSmall)
-        Choices(if (isRule) Repeat.entries - Repeat.NEVER else Repeat.entries, repeat, { it.label }) { repeat = it }
-    }
-
     SubmitButton(if (mode is FormMode.ConfirmPending) "Confirmar" else "Salvar", runner, onClick = save)
 
     when (mode) {
@@ -318,7 +332,8 @@ private fun DeleteActions(
                 restore()
             }
         }
-        SecondaryAction(
+        // On a card there is nothing to confirm, so it would not have where to go back to.
+        if (!entry.onCard) SecondaryAction(
             if (entry.kind == EntryKind.EXPENSE) "Ainda não paguei, voltar para Previstos" else "Ainda não recebi, voltar para Previstos",
             runner,
         ) {

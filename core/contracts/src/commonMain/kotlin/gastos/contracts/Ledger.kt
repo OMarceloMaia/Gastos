@@ -126,13 +126,21 @@ data class StatementSummary(
     val dueDate: String,
     val totalCents: Long,
     val paidCents: Long,
+    /** The part of [totalCents] that comes from recurring purchases of the next months. */
+    val expectedCents: Long = 0,
 )
 
 @Serializable
 data class StatementItem(val entry: Entry, val installment: Int, val amountCents: Long)
 
 @Serializable
-data class StatementView(val summary: StatementSummary, val items: List<StatementItem>, val payments: List<Transfer>)
+data class StatementView(
+    val summary: StatementSummary,
+    val items: List<StatementItem>,
+    val payments: List<Transfer>,
+    /** Recurring purchases that will be on this statement. */
+    val expected: List<PendingEntry> = emptyList(),
+)
 
 @Serializable
 data class CardOverview(val card: Account, val statements: List<StatementSummary>)
@@ -189,6 +197,7 @@ data class SummaryView(
     val incomeCents: Long,
     val expenseCents: Long,
     val pendingIncomeCents: Long,
+    /** What still leaves the accounts. Recurring purchases on a card count as spent, like later installments. */
     val pendingExpenseCents: Long,
     /** The part of [expenseCents] that comes from installments of purchases made in previous months. */
     val installmentsCents: Long,
@@ -280,7 +289,7 @@ data class ForecastView(
     val balanceCents: Long?,
     /** The balance at the end of each day on which it changes, starting today. What is late counts as leaving today. */
     val points: List<BalancePoint>,
-    /** Late items first. */
+    /** Late items first. What is on a card stays out, because it is already in [statements]. */
     val pending: List<PendingEntry>,
     val statements: List<StatementSummary>,
     /** What is already committed on the cards for the next six statements, all cards together. */
