@@ -49,6 +49,26 @@ data class Entry(
 @Serializable
 data class CategoryTotal(val categoryId: String, val name: String, val amountCents: Long)
 
+/** Something that repeats every [intervalMonths] months. The date in [entry] is the first due date. */
+@Serializable
+data class RecurringInput(val entry: EntryInput, val intervalMonths: Int)
+
+@Serializable
+data class RecurringRule(
+    val id: String,
+    val entry: EntryInput,
+    val intervalMonths: Int,
+    val accountName: String,
+    val categoryName: String,
+)
+
+/** A recurring entry that is due in the month and was neither confirmed nor skipped. The date is the due date. */
+@Serializable
+data class PendingEntry(val ruleId: String, val entry: EntryInput, val accountName: String, val categoryName: String)
+
+@Serializable
+data class ConfirmInput(val entryId: String, val entry: EntryInput)
+
 @Serializable
 data class MonthView(
     val month: String,
@@ -56,4 +76,5 @@ data class MonthView(
     val expenseCents: Long,
     val expensesByCategory: List<CategoryTotal>,
     val entries: List<Entry>,
+    val pending: List<PendingEntry>,
 )

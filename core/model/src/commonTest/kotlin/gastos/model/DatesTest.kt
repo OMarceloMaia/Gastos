@@ -22,6 +22,14 @@ class DatesTest {
     }
 
     @Test
+    fun countsMonthsAndClampsDays() {
+        assertEquals(2, Month(2026, 12).monthsUntil(Month(2027, 2)))
+        assertEquals(-1, Month(2027, 1).monthsUntil(Month(2026, 12)))
+        assertEquals("2027-02-28", Month(2027, 2).day(31).iso)
+        assertEquals(true, Month(2026, 12).day(31) < Month(2027, 1).day(1))
+    }
+
+    @Test
     fun parsesAndFormatsDates() {
         assertEquals("2026-12-24", CalendarDate.parseTyped("24/12/2026")?.iso)
         assertEquals("2026-03-05", CalendarDate.parseTyped(" 5/3/2026 ")?.iso)

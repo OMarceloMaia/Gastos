@@ -67,13 +67,41 @@ object LedgerFeature : ServerFeature {
             "CREATE INDEX account_by_space ON account (space_id)",
             "CREATE INDEX category_by_space ON category (space_id)",
         ),
+        Migration(
+            2,
+            """
+            CREATE TABLE recurring_rule (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('EXPENSE', 'INCOME')),
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                description TEXT NOT NULL,
+                first_due_on TEXT NOT NULL,
+                interval_months INTEGER NOT NULL CHECK (interval_months > 0),
+                last_month TEXT,
+                account_id TEXT NOT NULL REFERENCES account(id),
+                category_id TEXT NOT NULL REFERENCES category(id)
+            )
+            """,
+            """
+            CREATE TABLE recurring_occurrence (
+                rule_id TEXT NOT NULL REFERENCES recurring_rule(id),
+                month TEXT NOT NULL,
+                entry_id TEXT REFERENCES entry(id),
+                PRIMARY KEY (rule_id, month)
+            )
+            """,
+            "CREATE INDEX recurring_rule_by_space ON recurring_rule (space_id)",
+        ),
     )
 
     override fun Route.routes(context: ServerContext) {
         val service = LedgerService(context.database)
+        val recurring = RecurringService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
+        fun monthOf(text: String?): Month = Month.parse(text.orEmpty()) ?: throw ApiFailure(400, "Mês inválido")
 
         route("/{spaceId}") {
             get("/options") { call.respond(service.options(call.space())) }
@@ -97,8 +125,7 @@ object LedgerFeature : ServerFeature {
 
             get("/entries") {
                 val space = call.space()
-                val month = Month.parse(call.request.queryParameters["month"].orEmpty()) ?: throw ApiFailure(400, "Mês inválido")
-                call.respond(service.month(space, month))
+                call.respond(service.month(space, monthOf(call.request.queryParameters["month"])))
             }
             put("/entries/{id}") {
                 val user = call.requireUser(context)
@@ -108,6 +135,31 @@ object LedgerFeature : ServerFeature {
             }
             delete("/entries/{id}") {
                 service.deleteEntry(call.space(), call.itemId())
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            get("/recurring") { call.respond(recurring.rules(call.space())) }
+            put("/recurring/{id}") {
+                recurring.saveRule(call.space(), call.itemId(), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            // Ends the rule: nothing is due from this month on. What was confirmed stays.
+            delete("/recurring/{id}") {
+                recurring.endRule(call.space(), call.itemId(), monthOf(call.request.queryParameters["from"]))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/recurring/{id}/{month}") {
+                val user = call.requireUser(context)
+                val space = call.requireSpace(context, user)
+                recurring.confirm(space, user.id, call.itemId(), monthOf(call.parameters["month"]), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/recurring/{id}/{month}/skip") {
+                recurring.skip(call.space(), call.itemId(), monthOf(call.parameters["month"]))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            delete("/recurring/{id}/{month}/skip") {
+                recurring.unskip(call.space(), call.itemId(), monthOf(call.parameters["month"]))
                 call.respond(HttpStatusCode.NoContent)
             }
 

@@ -1,0 +1,138 @@
+package gastos.ledger
+
+import gastos.contracts.ConfirmInput
+import gastos.contracts.EntryInput
+import gastos.contracts.EntryKind
+import gastos.contracts.RecurringInput
+import gastos.model.Month
+import gastos.server.ApiFailure
+import gastos.server.Database
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class RecurringServiceTest {
+    private val database = Database.open(
+        Files.createTempDirectory("gastos").resolve("test.db"), mapOf("ledger" to LedgerFeature.migrations),
+    )
+    private val ledger = LedgerService(database)
+    private val service = RecurringService(database)
+    private val december = Month(2026, 12)
+    private val january = Month(2027, 1)
+    private val february = Month(2027, 2)
+    private val rent = id()
+
+    private fun id() = UUID.randomUUID().toString()
+
+    private suspend fun input(space: String = "home", cents: Long = 180000, date: String = "2026-12-31"): EntryInput {
+        val options = ledger.options(space)
+        val category = options.categories.first { it.kind == EntryKind.EXPENSE }.id
+        return EntryInput(EntryKind.EXPENSE, cents, "Aluguel", date, options.accounts.first().id, category)
+    }
+
+    private suspend fun pendingDates(month: Month) = ledger.month("home", month).pending.map { it.entry.date }
+
+    private fun failure(status: Int, block: suspend () -> Unit) =
+        assertEquals(status, assertFailsWith<ApiFailure> { runBlocking { block() } }.status)
+
+    @Test
+    fun repeatsFromTheFirstDueDateAndClampsTheDay() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        assertEquals(emptyList(), pendingDates(Month(2026, 11)))
+        assertEquals(listOf("2026-12-31"), pendingDates(december))
+        assertEquals(listOf("2027-02-28"), pendingDates(february))
+        assertEquals(0L, ledger.month("home", december).expenseCents)
+    }
+
+    @Test
+    fun yearlyRuleSkipsOtherMonths() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(date = "2027-01-15"), 12))
+        assertEquals(listOf("2027-01-15"), pendingDates(january))
+        assertEquals(emptyList(), pendingDates(february))
+        assertEquals(listOf("2028-01-15"), pendingDates(Month(2028, 1)))
+        failure(400) { service.confirm("home", "ana", rent, february, ConfirmInput(id(), input())) }
+    }
+
+    @Test
+    fun confirmingCreatesTheEntryOnce() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        val entry = id()
+        val real = ConfirmInput(entry, input(cents = 185000, date = "2026-12-30"))
+        service.confirm("home", "ana", rent, december, real)
+        service.confirm("home", "ana", rent, december, real)
+
+        val month = ledger.month("home", december)
+        assertEquals(listOf(185000L), month.entries.map { it.amountCents })
+        assertTrue(month.pending.isEmpty())
+        assertEquals(1, pendingDates(january).size)
+
+        failure(409) { service.confirm("home", "bia", rent, december, real.copy(entryId = id())) }
+        failure(409) { service.skip("home", rent, december) }
+        assertEquals(1, ledger.month("home", december).entries.size)
+    }
+
+    @Test
+    fun deletingTheEntryMakesItPendingAgain() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        val entry = id()
+        service.confirm("home", "ana", rent, december, ConfirmInput(entry, input()))
+        ledger.deleteEntry("home", entry)
+        assertEquals(1, pendingDates(december).size)
+
+        ledger.saveEntry("home", "ana", entry, input())
+        assertEquals(0, pendingDates(december).size)
+
+        ledger.deleteEntry("home", entry)
+        service.confirm("home", "ana", rent, december, ConfirmInput(id(), input()))
+        assertEquals(1, ledger.month("home", december).entries.size)
+    }
+
+    @Test
+    fun skipsOneMonthAndUndoes() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        service.skip("home", rent, december)
+        assertEquals(0, pendingDates(december).size)
+        assertEquals(1, pendingDates(january).size)
+        service.unskip("home", rent, december)
+        assertEquals(1, pendingDates(december).size)
+    }
+
+    @Test
+    fun editingAndEndingKeepWhatWasConfirmed() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        service.confirm("home", "ana", rent, december, ConfirmInput(id(), input()))
+
+        service.saveRule("home", rent, RecurringInput(input(cents = 200000), 1))
+        assertEquals(180000L, ledger.month("home", december).expenseCents)
+        assertEquals(200000L, ledger.month("home", january).pending.single().entry.amountCents)
+
+        service.endRule("home", rent, february)
+        assertEquals(1, pendingDates(january).size)
+        assertEquals(0, pendingDates(february).size)
+        assertTrue(service.rules("home").isEmpty())
+        assertEquals(180000L, ledger.month("home", december).expenseCents)
+
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        assertEquals(1, pendingDates(february).size)
+    }
+
+    @Test
+    fun spacesNeverMix() = runBlocking {
+        val mine = input("home")
+        val theirs = input("other")
+        service.saveRule("home", rent, RecurringInput(mine, 1))
+        assertTrue(service.rules("other").isEmpty())
+        assertTrue(ledger.month("other", december).pending.isEmpty())
+        failure(409) { service.saveRule("other", rent, RecurringInput(theirs, 1)) }
+        failure(400) { service.saveRule("other", id(), RecurringInput(mine, 1)) }
+        failure(404) { service.endRule("other", rent, december) }
+        failure(404) { service.skip("other", rent, december) }
+        failure(404) { service.confirm("other", "eve", rent, december, ConfirmInput(id(), theirs)) }
+        failure(400) { service.saveRule("home", id(), RecurringInput(mine, 0)) }
+        assertEquals(1, pendingDates(december).size)
+    }
+}

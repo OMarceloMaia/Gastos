@@ -5,7 +5,6 @@ import gastos.contracts.AccountInput
 import gastos.contracts.Category
 import gastos.contracts.CategoryInput
 import gastos.contracts.CategoryTotal
-import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
@@ -73,41 +72,9 @@ class LedgerService(private val database: Database) {
      * is harmless. Saving a deleted entry brings it back.
      */
     suspend fun saveEntry(spaceId: String, userId: String, id: String, input: EntryInput) {
+        val valid = input.validated()
         requireUuid(id)
-        val description = input.description.trim()
-        if (input.amountCents !in 1..MAX_CENTS) throw ApiFailure(400, "Informe um valor maior que zero")
-        if (description.length > 120) throw ApiFailure(400, "A descrição pode ter até 120 caracteres")
-        val date = CalendarDate.parse(input.date)?.takeIf { it.month.year in 2000..2100 } ?: throw ApiFailure(400, "Data inválida")
-
-        database.transaction { c ->
-            if (c.query("SELECT 1 FROM account WHERE id = ? AND space_id = ?", input.accountId, spaceId) { true }.isEmpty()) {
-                throw ApiFailure(400, "Escolha uma conta deste espaço")
-            }
-            val categoryKind = c.query("SELECT kind FROM category WHERE id = ? AND space_id = ?", input.categoryId, spaceId) { it.getString(1) }
-            if (categoryKind != listOf(input.kind.name)) throw ApiFailure(400, "Escolha uma categoria deste espaço")
-
-            val now = Instant.now().toString()
-            val updated = c.execute(
-                """
-                UPDATE entry SET kind = ?, amount_cents = ?, description = ?, occurred_on = ?, account_id = ?,
-                    category_id = ?, updated_at = ?, deleted_at = NULL
-                WHERE id = ? AND space_id = ?
-                """,
-                input.kind.name, input.amountCents, description, date.iso, input.accountId, input.categoryId, now, id, spaceId,
-            )
-            if (updated == 0) {
-                c.requireUnusedId("entry", id)
-                c.execute(
-                    """
-                    INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id,
-                        category_id, created_by, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    id, spaceId, input.kind.name, input.amountCents, description, date.iso, input.accountId,
-                    input.categoryId, userId, now, now,
-                )
-            }
-        }
+        database.transaction { it.putEntry(spaceId, userId, id, valid) }
     }
 
     suspend fun deleteEntry(spaceId: String, id: String) {
@@ -122,8 +89,9 @@ class LedgerService(private val database: Database) {
     }
 
     suspend fun month(spaceId: String, month: Month): MonthView {
-        val entries = database.transaction { c ->
-            c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", spaceId, month.iso, month.next().iso)
+        val (entries, pending) = database.transaction { c ->
+            c.entries("e.space_id = ? AND e.occurred_on >= ? AND e.occurred_on < ?", spaceId, month.iso, month.next().iso) to
+                c.pendingEntries(spaceId, month)
         }
         val expenses = entries.filter { it.kind == EntryKind.EXPENSE }
         return MonthView(
@@ -134,6 +102,7 @@ class LedgerService(private val database: Database) {
                 .map { (id, items) -> CategoryTotal(id, items.first().categoryName, items.sumOf { it.amountCents }) }
                 .sortedByDescending { it.amountCents },
             entries = entries,
+            pending = pending,
         )
     }
 
@@ -170,30 +139,6 @@ class LedgerService(private val database: Database) {
         if (archived == 0) throw ApiFailure(404, "Item não encontrado")
     }
 
-    private fun Connection.entries(where: String, vararg values: Any?): List<Entry> = query(
-        """
-        SELECT e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
-            e.category_id, c.name AS category_name, e.created_by
-        FROM entry e JOIN account a ON a.id = e.account_id JOIN category c ON c.id = e.category_id
-        WHERE e.deleted_at IS NULL AND $where
-        ORDER BY e.occurred_on DESC, e.created_at DESC, e.id
-        """,
-        *values,
-    ) {
-        Entry(
-            id = it.getString("id"),
-            kind = EntryKind.valueOf(it.getString("kind")),
-            amountCents = it.getLong("amount_cents"),
-            description = it.getString("description"),
-            date = it.getString("occurred_on"),
-            accountId = it.getString("account_id"),
-            accountName = it.getString("account_name"),
-            categoryId = it.getString("category_id"),
-            categoryName = it.getString("category_name"),
-            createdBy = it.getString("created_by"),
-        )
-    }
-
     private fun Connection.createDefaults(spaceId: String) {
         if (query("SELECT 1 FROM account WHERE space_id = ? LIMIT 1", spaceId) { true }.isNotEmpty()) return
         DEFAULT_ACCOUNTS.forEachIndexed { i, name ->
@@ -220,23 +165,12 @@ class LedgerService(private val database: Database) {
         if (names.any { it.equals(name, ignoreCase = true) }) throw ApiFailure(409, "Já existe um item com este nome")
     }
 
-    /** Reached only when the id is not in this space, so an existing row belongs to someone else. */
-    private fun Connection.requireUnusedId(table: String, id: String) {
-        if (query("SELECT 1 FROM $table WHERE id = ?", id) { true }.isNotEmpty()) throw ApiFailure(409, "Identificador já usado")
-    }
-
     private fun validName(name: String): String =
         name.trim().takeIf { it.length in 1..40 } ?: throw ApiFailure(400, "Use um nome de até 40 caracteres")
-
-    private fun requireUuid(id: String) {
-        if (!UUID_FORMAT.matches(id)) throw ApiFailure(400, "Identificador inválido")
-    }
 
     private fun newId() = UUID.randomUUID().toString()
 
     private companion object {
-        const val MAX_CENTS = 99_999_999_999
-        val UUID_FORMAT = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         val DEFAULT_ACCOUNTS = listOf("Conta corrente", "Dinheiro")
         val DEFAULT_CATEGORIES = mapOf(
             EntryKind.EXPENSE to listOf(

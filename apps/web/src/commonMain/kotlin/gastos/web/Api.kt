@@ -3,12 +3,15 @@ package gastos.web
 import gastos.contracts.AccountInput
 import gastos.contracts.ApiError
 import gastos.contracts.CategoryInput
+import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
 import gastos.contracts.HouseholdUser
 import gastos.contracts.Invitation
 import gastos.contracts.LedgerOptions
 import gastos.contracts.LoginRequest
 import gastos.contracts.MonthView
+import gastos.contracts.RecurringInput
+import gastos.contracts.RecurringRule
 import gastos.contracts.SetupRequest
 import gastos.contracts.Space
 import gastos.contracts.SystemStatus
@@ -67,6 +70,25 @@ class Api(private val baseUrl: String) {
     suspend fun saveEntry(spaceId: String, id: String, entry: EntryInput) = putJson("/api/ledger/$spaceId/entries/$id", entry)
 
     suspend fun deleteEntry(spaceId: String, id: String) = delete("/api/ledger/$spaceId/entries/$id")
+
+    suspend fun recurringRules(spaceId: String): List<RecurringRule> =
+        http.get("$baseUrl/api/ledger/$spaceId/recurring").orThrow().body()
+
+    suspend fun saveRecurring(spaceId: String, id: String, rule: RecurringInput) =
+        putJson("/api/ledger/$spaceId/recurring/$id", rule)
+
+    suspend fun endRecurring(spaceId: String, id: String, from: Month) =
+        delete("/api/ledger/$spaceId/recurring/$id?from=${from.iso}")
+
+    suspend fun confirmRecurring(spaceId: String, ruleId: String, month: Month, confirmation: ConfirmInput) =
+        putJson("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}", confirmation)
+
+    suspend fun skipRecurring(spaceId: String, ruleId: String, month: Month) {
+        http.put("$baseUrl/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/skip").orThrow()
+    }
+
+    suspend fun unskipRecurring(spaceId: String, ruleId: String, month: Month) =
+        delete("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/skip")
 
     suspend fun saveAccount(spaceId: String, id: String, account: AccountInput) =
         putJson("/api/ledger/$spaceId/accounts/$id", account)

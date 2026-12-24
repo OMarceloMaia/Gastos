@@ -62,6 +62,28 @@ class ApplicationTest {
             "\"expenseCents\":1990",
         )
         assertContains(client.get("/api/ledger/$space/export.csv") { header(HttpHeaders.Cookie, session) }.bodyAsText(), "-19,90")
+
+        val rule = "/api/ledger/$space/recurring/7d444840-9dc0-11d1-b245-5ffdce74fad3"
+        val rent = """{"kind":"EXPENSE","amountCents":5000,"description":"Aluguel","date":"2026-12-05","accountId":"${ids[0]}","categoryId":"${ids[2]}"}"""
+        suspend fun put(path: String, body: String) = client.put(path) {
+            header(HttpHeaders.Cookie, session)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.status
+        assertEquals(HttpStatusCode.NoContent, put(rule, """{"entry":$rent,"intervalMonths":1}"""))
+        assertEquals(
+            HttpStatusCode.NoContent,
+            put("$rule/2026-12", """{"entryId":"7d444840-9dc0-11d1-b245-5ffdce74fad4","entry":$rent}"""),
+        )
+        assertEquals(HttpStatusCode.NoContent, client.put("$rule/2027-01/skip") { header(HttpHeaders.Cookie, session) }.status)
+        val december = client.get("/api/ledger/$space/entries?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText()
+        assertContains(december, "\"expenseCents\":6990")
+        assertContains(december, "\"pending\":[]")
+        assertContains(
+            client.get("/api/ledger/$space/entries?month=2027-02") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            "2027-02-05",
+        )
+
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/ledger/$space/options").status)
         assertEquals(HttpStatusCode.NotFound, client.get("/api/ledger/other/options") { header(HttpHeaders.Cookie, session) }.status)
 

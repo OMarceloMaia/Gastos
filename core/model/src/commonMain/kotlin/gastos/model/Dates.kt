@@ -20,6 +20,13 @@ data class Month(val year: Int, val number: Int) : Comparable<Month> {
 
     fun next() = if (number == 12) Month(year + 1, 1) else Month(year, number + 1)
     fun previous() = if (number == 1) Month(year - 1, 12) else Month(year, number - 1)
+
+    /** Months from this one to the other. Negative when the other comes first. */
+    fun monthsUntil(other: Month): Int = (other.year - year) * 12 + other.number - number
+
+    /** The given day, or the last one when the month is shorter: day 31 becomes 28 in February. */
+    fun day(day: Int) = CalendarDate(this, minOf(day, length))
+
     override fun compareTo(other: Month) = compareValuesBy(this, other, Month::year, Month::number)
 
     companion object {
@@ -37,7 +44,7 @@ data class Month(val year: Int, val number: Int) : Comparable<Month> {
 }
 
 /** A calendar date with no time and no time zone. */
-data class CalendarDate(val month: Month, val day: Int) {
+data class CalendarDate(val month: Month, val day: Int) : Comparable<CalendarDate> {
     init {
         require(day in 1..month.length) { "Invalid day: $day" }
     }
@@ -47,6 +54,8 @@ data class CalendarDate(val month: Month, val day: Int) {
     /** Example: 24/12/2026 */
     fun format(): String =
         "${day.toString().padStart(2, '0')}/${month.number.toString().padStart(2, '0')}/${month.year}"
+
+    override fun compareTo(other: CalendarDate) = compareValuesBy(this, other, CalendarDate::month, CalendarDate::day)
 
     fun previousDay(): CalendarDate =
         if (day > 1) copy(day = day - 1) else month.previous().let { CalendarDate(it, it.length) }

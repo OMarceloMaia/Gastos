@@ -16,14 +16,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import gastos.contracts.Account
 import gastos.contracts.Category
+import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
+import gastos.contracts.PendingEntry
+import gastos.contracts.RecurringInput
+import gastos.contracts.RecurringRule
 import gastos.model.CalendarDate
 import gastos.model.Money
+import gastos.model.Month
 
-/** Creates an entry, or edits the given one. */
+/** The same form serves everything that has an amount, a category, an account and a date. */
+sealed interface FormMode {
+    data object NewEntry : FormMode
+    data class EditEntry(val entry: Entry) : FormMode
+    data class ConfirmPending(val pending: PendingEntry, val month: Month) : FormMode
+    data object NewRule : FormMode
+    data class EditRule(val rule: RecurringRule) : FormMode
+}
+
+/** What the form starts with. The names keep archived accounts and categories visible. */
+private class Initial(val input: EntryInput, val accountName: String, val categoryName: String)
+
+private fun FormMode.initial(): Initial? = when (this) {
+    FormMode.NewEntry, FormMode.NewRule -> null
+    is FormMode.EditEntry -> Initial(entry.toInput(), entry.accountName, entry.categoryName)
+    is FormMode.ConfirmPending -> Initial(pending.entry, pending.accountName, pending.categoryName)
+    is FormMode.EditRule -> Initial(rule.entry, rule.accountName, rule.categoryName)
+}
+
+private enum class Repeat(val label: String, val months: Int) {
+    NEVER("Não repete", 0),
+    MONTHLY("Todo mês", 1),
+    YEARLY("Todo ano", 12),
+}
+
+fun intervalLabel(months: Int) = when (months) {
+    1 -> "Todo mês"
+    12 -> "Todo ano"
+    else -> "A cada $months meses"
+}
+
 @Composable
 fun EntryForm(
     api: Api,
@@ -31,25 +66,57 @@ fun EntryForm(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
-    entry: Entry?,
+    mode: FormMode,
     onDone: () -> Unit,
-    onDeleted: (Entry) -> Unit,
+    /** Leaves the form after an action that can be undone. */
+    onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
     onSessionEnded: () -> Unit,
 ) {
-    // Kept across retries, so sending again after a lost connection does not create a second entry.
-    val id = remember { entry?.id ?: newId() }
-    var kind by remember { mutableStateOf(entry?.kind ?: EntryKind.EXPENSE) }
-    var amount by remember { mutableStateOf(entry?.let { Money(it.amountCents).format().removePrefix("R$ ") }.orEmpty()) }
-    var description by remember { mutableStateOf(entry?.description.orEmpty()) }
-    var date by remember { mutableStateOf((entry?.let { CalendarDate.parse(it.date) } ?: platform.today()).format()) }
-    var categoryId by remember { mutableStateOf(entry?.categoryId) }
-    var accountId by remember { mutableStateOf(entry?.accountId ?: options.accounts.firstOrNull()?.id) }
+    val initial = remember { mode.initial() }
+    val isRule = mode is FormMode.NewRule || mode is FormMode.EditRule
+    // Kept across retries, so sending again after a lost connection does not create anything twice.
+    val newEntryId = remember { newId() }
+    val newRuleId = remember { newId() }
+
+    var kind by remember { mutableStateOf(initial?.input?.kind ?: EntryKind.EXPENSE) }
+    var amount by remember {
+        mutableStateOf(initial?.let { Money(it.input.amountCents).format().removePrefix("R$ ") }.orEmpty())
+    }
+    var description by remember { mutableStateOf(initial?.input?.description.orEmpty()) }
+    var date by remember {
+        mutableStateOf((initial?.let { CalendarDate.parse(it.input.date) } ?: platform.today()).format())
+    }
+    var categoryId by remember { mutableStateOf(initial?.input?.categoryId) }
+    var accountId by remember { mutableStateOf(initial?.input?.accountId ?: options.accounts.firstOrNull()?.id) }
+    var repeat by remember {
+        mutableStateOf(
+            when {
+                mode is FormMode.EditRule && mode.rule.intervalMonths == 12 -> Repeat.YEARLY
+                isRule -> Repeat.MONTHLY
+                else -> Repeat.NEVER
+            },
+        )
+    }
     val runner = rememberActionRunner(onSessionEnded)
 
-    // An archived account or category still shows up when the entry being edited uses it.
-    val accounts = options.accounts.withItem(entry?.let { Account(it.accountId, it.accountName) }) { it.id }
-    val categories = options.categories.withItem(entry?.let { Category(it.categoryId, it.kind, it.categoryName) }) { it.id }
+    val accounts = options.accounts.withItem(initial?.let { Account(it.input.accountId, it.accountName) }) { it.id }
+    val categories = options.categories
+        .withItem(initial?.let { Category(it.input.categoryId, it.input.kind, it.categoryName) }) { it.id }
         .filter { it.kind == kind }
+
+    suspend fun send(input: EntryInput, month: Month) = when (mode) {
+        FormMode.NewEntry -> if (repeat == Repeat.NEVER) {
+            api.saveEntry(spaceId, newEntryId, input)
+        } else {
+            api.saveRecurring(spaceId, newRuleId, RecurringInput(input, repeat.months))
+            api.confirmRecurring(spaceId, newRuleId, month, ConfirmInput(newEntryId, input))
+        }
+        is FormMode.EditEntry -> api.saveEntry(spaceId, mode.entry.id, input)
+        is FormMode.ConfirmPending ->
+            api.confirmRecurring(spaceId, mode.pending.ruleId, mode.month, ConfirmInput(newEntryId, input))
+        FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, repeat.months))
+        is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, repeat.months))
+    }
 
     val save: () -> Unit = {
         val money = Money.parse(amount)
@@ -62,45 +129,85 @@ fun EntryForm(
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
             else -> runner.run {
-                api.saveEntry(spaceId, id, EntryInput(kind, money.cents, description, day.iso, account, category))
+                send(EntryInput(kind, money.cents, description, day.iso, account, category), day.month)
                 onDone()
             }
         }
     }
 
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Title(if (entry == null) "Novo lançamento" else "Editar lançamento")
+        Title(
+            when (mode) {
+                FormMode.NewEntry -> "Novo lançamento"
+                is FormMode.EditEntry -> "Editar lançamento"
+                is FormMode.ConfirmPending -> "Confirmar lançamento"
+                FormMode.NewRule -> "Nova recorrência"
+                is FormMode.EditRule -> "Editar recorrência"
+            },
+        )
         TextButton(onClick = onDone) { Text("Cancelar") }
     }
     Text("Espaço: $spaceName", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (mode is FormMode.ConfirmPending) Text("Ajuste o que mudou neste mês. A recorrência continua como está.")
+    if (mode is FormMode.EditRule) Text("A mudança vale para o que ainda não foi confirmado.")
 
-    Choices(EntryKind.entries, kind, { if (it == EntryKind.EXPENSE) "Gasto" else "Receita" }) {
-        if (it != kind) categoryId = null
-        kind = it
+    // The kind of a pending entry comes from its rule.
+    if (mode !is FormMode.ConfirmPending) {
+        Choices(EntryKind.entries, kind, { if (it == EntryKind.EXPENSE) "Gasto" else "Receita" }) {
+            if (it != kind) categoryId = null
+            kind = it
+        }
     }
-    Field("Valor em reais", amount, keyboard = KeyboardType.Decimal) { amount = it }
+    Field(if (isRule) "Valor previsto em reais" else "Valor em reais", amount, keyboard = KeyboardType.Decimal) { amount = it }
     Text("Categoria", style = MaterialTheme.typography.titleSmall)
     Choices(categories, categories.find { it.id == categoryId }, { it.name }) { categoryId = it.id }
     Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
-    Field("Data", date, onSubmit = save) { date = it }
-    val today = platform.today()
-    Choices(listOf(today, today.previousDay()), CalendarDate.parseTyped(date), { if (it == today) "Hoje" else "Ontem" }) {
-        date = it.format()
+    Field(if (isRule) "Primeiro vencimento" else "Data", date, onSubmit = save) { date = it }
+    if (!isRule) {
+        val today = platform.today()
+        Choices(listOf(today, today.previousDay()), CalendarDate.parseTyped(date), { if (it == today) "Hoje" else "Ontem" }) {
+            date = it.format()
+        }
+    }
+    if (isRule || mode is FormMode.NewEntry) {
+        Text("Repetição", style = MaterialTheme.typography.titleSmall)
+        Choices(if (isRule) Repeat.entries - Repeat.NEVER else Repeat.entries, repeat, { it.label }) { repeat = it }
     }
     Text("Conta", style = MaterialTheme.typography.titleSmall)
     Choices(accounts, accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
 
-    SubmitButton("Salvar", runner, onClick = save)
-    if (entry != null) {
-        TextButton(
-            enabled = !runner.running,
-            onClick = {
-                runner.run {
-                    api.deleteEntry(spaceId, entry.id)
-                    onDeleted(entry)
+    SubmitButton(if (mode is FormMode.ConfirmPending) "Confirmar" else "Salvar", runner, onClick = save)
+
+    when (mode) {
+        is FormMode.EditEntry -> SecondaryAction("Apagar lançamento", runner) {
+            api.deleteEntry(spaceId, mode.entry.id)
+            onUndoable("Lançamento apagado") { api.saveEntry(spaceId, mode.entry.id, mode.entry.toInput()) }
+        }
+        is FormMode.ConfirmPending -> SecondaryAction("Pular este mês", runner) {
+            api.skipRecurring(spaceId, mode.pending.ruleId, mode.month)
+            onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.ruleId, mode.month) }
+        }
+        is FormMode.EditRule -> {
+            val from = platform.today().month
+            Text(
+                "Encerrar tira da lista a partir de ${from.label}. O que já foi confirmado continua.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SecondaryAction("Encerrar recorrência", runner) {
+                api.endRecurring(spaceId, mode.rule.id, from)
+                onUndoable("Recorrência encerrada") {
+                    api.saveRecurring(spaceId, mode.rule.id, RecurringInput(mode.rule.entry, mode.rule.intervalMonths))
                 }
-            },
-        ) { Text("Apagar lançamento", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+        FormMode.NewEntry, FormMode.NewRule -> {}
+    }
+}
+
+@Composable
+private fun SecondaryAction(text: String, runner: ActionRunner, action: suspend () -> Unit) {
+    TextButton(enabled = !runner.running, onClick = { runner.run(action) }) {
+        Text(text, color = MaterialTheme.colorScheme.error)
     }
 }
 

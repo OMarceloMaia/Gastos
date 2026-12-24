@@ -36,12 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.HouseholdUser
 import gastos.contracts.LedgerOptions
 import gastos.contracts.MonthView
+import gastos.contracts.PendingEntry
 import gastos.contracts.Space
 import gastos.contracts.SpaceKind
 import gastos.contracts.User
@@ -53,7 +55,8 @@ import kotlinx.coroutines.launch
 
 private sealed interface Page {
     data object MonthPage : Page
-    data class EntryPage(val entry: Entry?) : Page
+    data class FormPage(val mode: FormMode, val back: Page = MonthPage) : Page
+    data object RecurringPage : Page
     data object SettingsPage : Page
 }
 
@@ -91,17 +94,21 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 
     val space = spaces.find { it.id == (spaceId ?: spaces.firstOrNull()?.id) }
     val current = loaded?.takeIf { it.spaceId == space?.id && it.month == month }
-    val goBack: () -> Unit = {
-        page = Page.MonthPage
+    val goTo = { target: Page ->
+        page = target
         refresh++
     }
+    val runner = rememberActionRunner(onLoggedOut)
+    // One entry id per rule and month, so a double click confirms only once.
+    val confirmationIds = remember { mutableMapOf<String, String>() }
 
-    fun offerUndo(entry: Entry, fromSpace: String) {
+    fun offerUndo(message: String, undo: suspend () -> Unit) {
         scope.launch {
-            val result = snackbar.showSnackbar("Lançamento apagado", "Desfazer", duration = SnackbarDuration.Long)
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(message, "Desfazer", duration = SnackbarDuration.Long)
             if (result != SnackbarResult.ActionPerformed) return@launch
             try {
-                api.saveEntry(fromSpace, entry.id, entry.toInput())
+                undo()
                 refresh++
             } catch (e: CancellationException) {
                 throw e
@@ -111,12 +118,25 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         }
     }
 
+    fun confirmAsPlanned(pending: PendingEntry, shown: Loaded) {
+        val id = confirmationIds.getOrPut("${pending.ruleId}/${shown.month.iso}") { newId() }
+        runner.run {
+            try {
+                api.confirmRecurring(shown.spaceId, pending.ruleId, shown.month, ConfirmInput(id, pending.entry))
+                offerUndo("Lançamento confirmado") { api.deleteEntry(shown.spaceId, id) }
+            } finally {
+                // Also after an error, because someone else may have confirmed it first.
+                refresh++
+            }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
             if (page == Page.MonthPage && current != null) {
                 ExtendedFloatingActionButton(
-                    onClick = { page = Page.EntryPage(null) },
+                    onClick = { page = Page.FormPage(FormMode.NewEntry) },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ) { Text("Novo lançamento") }
@@ -133,22 +153,40 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         TextButton(onClick = { refresh++ }) { Text("Tentar de novo") }
                     }
                     if (current != null) {
-                        MonthContent(current.view, if (space?.kind == SpaceKind.SHARED) users else emptyList()) {
-                            page = Page.EntryPage(it)
-                        }
+                        ErrorText(runner.error)
+                        MonthContent(
+                            view = current.view,
+                            users = if (space?.kind == SpaceKind.SHARED) users else emptyList(),
+                            today = platform.today(),
+                            canConfirm = !runner.running,
+                            onOpen = { page = Page.FormPage(FormMode.EditEntry(it)) },
+                            onOpenPending = { page = Page.FormPage(FormMode.ConfirmPending(it, month)) },
+                            onConfirm = { confirmAsPlanned(it, current) },
+                            onRecurring = { page = Page.RecurringPage },
+                        )
                     } else if (loadError == null) {
                         CircularProgressIndicator()
                     }
                 }
-                is Page.EntryPage -> if (current != null) {
+                is Page.FormPage -> if (current != null) {
                     PageColumn {
                         EntryForm(
-                            api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.entry,
-                            onDone = goBack,
-                            onDeleted = {
-                                goBack()
-                                offerUndo(it, current.spaceId)
+                            api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.mode,
+                            onDone = { goTo(shown.back) },
+                            onUndoable = { message, undo ->
+                                goTo(shown.back)
+                                offerUndo(message, undo)
                             },
+                            onSessionEnded = onLoggedOut,
+                        )
+                    }
+                }
+                Page.RecurringPage -> if (current != null) {
+                    PageColumn {
+                        RecurringPage(
+                            api, space?.name.orEmpty(), current.spaceId, refresh,
+                            onOpen = { page = Page.FormPage(it, back = Page.RecurringPage) },
+                            onBack = { goTo(Page.MonthPage) },
                             onSessionEnded = onLoggedOut,
                         )
                     }
@@ -158,7 +196,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         SettingsPage(
                             api, platform, user, space?.name.orEmpty(), current.spaceId, current.options,
                             onChanged = { refresh++ },
-                            onBack = goBack,
+                            onBack = { goTo(Page.MonthPage) },
                             onLoggedOut = onLoggedOut,
                         )
                     }
@@ -198,7 +236,16 @@ private fun MonthPicker(month: Month, onChange: (Month) -> Unit) {
 }
 
 @Composable
-private fun MonthContent(view: MonthView, users: List<HouseholdUser>, onOpen: (Entry) -> Unit) {
+private fun MonthContent(
+    view: MonthView,
+    users: List<HouseholdUser>,
+    today: CalendarDate,
+    canConfirm: Boolean,
+    onOpen: (Entry) -> Unit,
+    onOpenPending: (PendingEntry) -> Unit,
+    onConfirm: (PendingEntry) -> Unit,
+    onRecurring: () -> Unit,
+) {
     Column {
         Text("Gastos no mês", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(Money(view.expenseCents).format(), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
@@ -208,8 +255,10 @@ private fun MonthContent(view: MonthView, users: List<HouseholdUser>, onOpen: (E
         Total("Saldo do mês", view.incomeCents - view.expenseCents)
     }
 
+    PendingSection(view, today, canConfirm, onOpenPending, onConfirm, onRecurring)
+
     if (view.entries.isEmpty()) {
-        Text("Nenhum lançamento neste mês. Use o botão Novo lançamento para começar.", Modifier.padding(top = 24.dp))
+        Text("Nenhum lançamento confirmado neste mês.", Modifier.padding(top = 12.dp, bottom = 88.dp))
         return
     }
 
@@ -244,6 +293,68 @@ private fun MonthContent(view: MonthView, users: List<HouseholdUser>, onOpen: (E
                 HorizontalDivider()
             }
         }
+    }
+}
+
+@Composable
+private fun PendingSection(
+    view: MonthView,
+    today: CalendarDate,
+    canConfirm: Boolean,
+    onOpen: (PendingEntry) -> Unit,
+    onConfirm: (PendingEntry) -> Unit,
+    onRecurring: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text("Previstos", style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = onRecurring) { Text("Gerenciar recorrentes") }
+    }
+    if (view.pending.isEmpty()) {
+        Text("Nada pendente neste mês.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    fun pendingTotal(kind: EntryKind) = view.pending.filter { it.entry.kind == kind }.sumOf { it.entry.amountCents }
+    val expenses = pendingTotal(EntryKind.EXPENSE)
+    val expectedBalance = view.incomeCents + pendingTotal(EntryKind.INCOME) - view.expenseCents - expenses
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(32.dp)) {
+        Total("Ainda a pagar", expenses)
+        Total("Saldo previsto", expectedBalance)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        view.pending.forEach { pending ->
+            PendingRow(pending, today, canConfirm, onOpen = { onOpen(pending) }, onConfirm = { onConfirm(pending) })
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun PendingRow(
+    pending: PendingEntry,
+    today: CalendarDate,
+    canConfirm: Boolean,
+    onOpen: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val due = CalendarDate.parse(pending.entry.date)
+    val isLate = due != null && due < today
+    val isIncome = pending.entry.kind == EntryKind.INCOME
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).clickable(onClick = onOpen).padding(vertical = 12.dp)) {
+            Text(
+                pending.entry.description.ifEmpty { pending.categoryName },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                (if (isLate) "Venceu em " else "Vence em ") + (due?.format() ?: pending.entry.date),
+                color = if (isLate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Text((if (isIncome) "+" else "") + Money(pending.entry.amountCents).format(), fontWeight = FontWeight.Medium)
+        TextButton(enabled = canConfirm, onClick = onConfirm) { Text(if (isIncome) "Recebi" else "Paguei") }
     }
 }
 

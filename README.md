@@ -6,8 +6,9 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 ## Status
 
 - **Phase 0, foundation:** running on Umbrel since version 0.1.0.
-- **Phase 1, everyday use:** part 1 is entries, accounts, categories, monthly summary, CSV export and invitations.
-  Next come the Android app with offline entries, and backups.
+- **Phase 1, everyday use:** entries, accounts, categories, monthly summary, CSV export and invitations (0.2.0).
+  The Android app is on hold. Automatic backups are still missing.
+- **Recurring entries:** rent, bills and subscriptions show up as pending every month or year until confirmed (0.3.0).
 
 ## Running locally (Windows)
 
