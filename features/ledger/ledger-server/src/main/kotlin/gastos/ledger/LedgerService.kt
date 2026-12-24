@@ -11,6 +11,7 @@ import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
 import gastos.contracts.MonthView
+import gastos.contracts.RecurrenceAfterDelete
 import gastos.model.CalendarDate
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -94,15 +95,21 @@ class LedgerService(private val database: Database) {
         database.transaction { it.putEntry(spaceId, userId, id, valid) }
     }
 
-    suspend fun deleteEntry(spaceId: String, id: String) {
+    /** Both steps happen together, so the entry never disappears while the month comes back as pending. */
+    suspend fun deleteEntry(spaceId: String, id: String, recurrence: RecurrenceAfterDelete = RecurrenceAfterDelete.PENDING) {
         val now = Instant.now().toString()
-        val deleted = database.transaction { c ->
-            c.execute(
-                "UPDATE entry SET deleted_at = ?, updated_at = ? WHERE id = ? AND space_id = ? AND deleted_at IS NULL",
-                now, now, id, spaceId,
-            )
+        database.transaction { c ->
+            val entry = c.entries("e.id = ? AND e.space_id = ?", id, spaceId).firstOrNull()
+                ?: throw ApiFailure(404, "Lançamento não encontrado")
+            c.execute("UPDATE entry SET deleted_at = ?, updated_at = ? WHERE id = ?", now, now, id)
+            val confirmed = entry.recurrence ?: return@transaction
+            val month = checkNotNull(Month.parse(confirmed.month))
+            when (recurrence) {
+                RecurrenceAfterDelete.PENDING -> Unit
+                RecurrenceAfterDelete.SKIP -> c.setOccurrence(confirmed.ruleId, month, null)
+                RecurrenceAfterDelete.END -> c.endRule(spaceId, confirmed.ruleId, month)
+            }
         }
-        if (deleted == 0) throw ApiFailure(404, "Lançamento não encontrado")
     }
 
     suspend fun month(spaceId: String, month: Month, cardView: CardView = CardView.STATEMENT): MonthView {

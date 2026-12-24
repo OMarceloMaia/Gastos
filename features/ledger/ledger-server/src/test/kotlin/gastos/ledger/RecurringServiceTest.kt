@@ -3,6 +3,8 @@ package gastos.ledger
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
+import gastos.contracts.Recurrence
+import gastos.contracts.RecurrenceAfterDelete
 import gastos.contracts.RecurringInput
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -89,6 +91,50 @@ class RecurringServiceTest {
         ledger.deleteEntry("home", entry)
         service.confirm("home", "ana", rent, december, ConfirmInput(id(), input()))
         assertEquals(1, ledger.month("home", december).entries.size)
+    }
+
+    @Test
+    fun deletingCanLeaveTheMonthDone() = runBlocking {
+        service.saveRule("home", rent, RecurringInput(input(), 1))
+        val entry = id()
+        val confirmation = ConfirmInput(entry, input())
+        service.confirm("home", "ana", rent, december, confirmation)
+        assertEquals(Recurrence(rent, "2026-12"), ledger.month("home", december).entries.single().recurrence)
+
+        ledger.deleteEntry("home", entry, RecurrenceAfterDelete.SKIP)
+        assertEquals(0, pendingDates(december).size)
+        assertEquals(1, pendingDates(january).size)
+        assertTrue(ledger.month("home", december).entries.isEmpty())
+
+        // Undo.
+        service.confirm("home", "ana", rent, december, confirmation)
+        assertEquals(Recurrence(rent, "2026-12"), ledger.month("home", december).entries.single().recurrence)
+    }
+
+    @Test
+    fun deletingCanEndTheRule() = runBlocking {
+        val rule = RecurringInput(input(), 1)
+        service.saveRule("home", rent, rule)
+        val confirmation = ConfirmInput(id(), input())
+        service.confirm("home", "ana", rent, december, confirmation)
+        service.confirm("home", "ana", rent, january, ConfirmInput(id(), input(date = "2027-01-31")))
+
+        ledger.deleteEntry("home", confirmation.entryId, RecurrenceAfterDelete.END)
+        assertEquals(0, pendingDates(december).size)
+        assertEquals(0, pendingDates(february).size)
+        assertTrue(service.rules("home").isEmpty())
+        // What was confirmed in other months stays.
+        assertEquals(1, ledger.month("home", january).entries.size)
+
+        // Ending again from a later month never brings months back.
+        service.endRule("home", rent, february)
+        assertEquals(0, pendingDates(december).size)
+
+        // Undo.
+        service.saveRule("home", rent, rule)
+        service.confirm("home", "ana", rent, december, confirmation)
+        assertEquals(1, ledger.month("home", december).entries.size)
+        assertEquals(1, pendingDates(february).size)
     }
 
     @Test

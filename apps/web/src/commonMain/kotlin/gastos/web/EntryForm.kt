@@ -1,8 +1,10 @@
 package gastos.web
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -14,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import gastos.contracts.Account
 import gastos.contracts.Category
 import gastos.contracts.ConfirmInput
@@ -22,6 +25,7 @@ import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
 import gastos.contracts.PendingEntry
+import gastos.contracts.RecurrenceAfterDelete
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
 import gastos.model.CalendarDate
@@ -35,6 +39,7 @@ sealed interface FormMode {
     data class NewEntry(
         val kind: EntryKind = EntryKind.EXPENSE,
         val amount: String = "",
+        val description: String = "",
         val categoryId: String? = null,
         val accountId: String? = null,
     ) : FormMode
@@ -98,7 +103,7 @@ fun EntryForm(
     var amount by remember {
         mutableStateOf(initial?.let { Money(it.input.amountCents).formatPlain() } ?: started?.amount.orEmpty())
     }
-    var description by remember { mutableStateOf(initial?.input?.description.orEmpty()) }
+    var description by remember { mutableStateOf(initial?.input?.description ?: started?.description.orEmpty()) }
     var date by remember {
         mutableStateOf((initial?.let { CalendarDate.parse(it.input.date) } ?: platform.today()).format())
     }
@@ -245,13 +250,17 @@ fun EntryForm(
     SubmitButton(if (mode is FormMode.ConfirmPending) "Confirmar" else "Salvar", runner, onClick = save)
 
     when (mode) {
-        is FormMode.EditEntry -> SecondaryAction("Apagar lançamento", runner) {
-            api.deleteEntry(spaceId, mode.entry.id)
-            onUndoable("Lançamento apagado") { api.saveEntry(spaceId, mode.entry.id, mode.entry.toInput()) }
-        }
-        is FormMode.ConfirmPending -> SecondaryAction("Pular este mês", runner) {
-            api.skipRecurring(spaceId, mode.pending.ruleId, mode.month)
-            onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.ruleId, mode.month) }
+        is FormMode.EditEntry -> DeleteActions(api, spaceId, mode.entry, runner, onUndoable)
+        is FormMode.ConfirmPending -> Column {
+            SecondaryAction("Pular este mês", runner) {
+                api.skipRecurring(spaceId, mode.pending.ruleId, mode.month)
+                onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.ruleId, mode.month) }
+            }
+            SecondaryAction("Parar de repetir", runner) {
+                val rule = api.recurringRules(spaceId).find { it.id == mode.pending.ruleId }
+                api.endRecurring(spaceId, mode.pending.ruleId, mode.month)
+                onUndoable("Recorrência encerrada") { rule?.let { api.restoreRecurring(spaceId, it) } }
+            }
         }
         is FormMode.EditRule -> {
             val from = platform.today().month
@@ -262,13 +271,65 @@ fun EntryForm(
             SecondaryAction("Encerrar recorrência", runner) {
                 api.endRecurring(spaceId, mode.rule.id, from)
                 onUndoable("Recorrência encerrada") {
-                    api.saveRecurring(spaceId, mode.rule.id, RecurringInput(mode.rule.entry, mode.rule.intervalMonths))
+                    api.restoreRecurring(spaceId, mode.rule)
                 }
             }
         }
         is FormMode.NewEntry, FormMode.NewRule -> {}
     }
 }
+
+/** An entry that came from a recurring rule needs to say what happens to the rule. */
+@Composable
+private fun DeleteActions(
+    api: Api,
+    spaceId: String,
+    entry: Entry,
+    runner: ActionRunner,
+    onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
+) {
+    val recurrence = entry.recurrence
+    val month = recurrence?.let { Month.parse(it.month) }
+    if (recurrence == null || month == null) {
+        SecondaryAction("Apagar lançamento", runner) {
+            api.deleteEntry(spaceId, entry.id)
+            onUndoable("Lançamento apagado") { api.saveEntry(spaceId, entry.id, entry.toInput()) }
+        }
+        return
+    }
+
+    // Confirming again is what links the entry back to its month.
+    suspend fun restore() = api.confirmRecurring(spaceId, recurrence.ruleId, month, ConfirmInput(entry.id, entry.toInput()))
+    Text(
+        "Este lançamento se repete. Escolha o que fazer ao apagar.",
+        Modifier.padding(top = 8.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Column {
+        SecondaryAction("Apagar só o de ${month.name}", runner) {
+            api.deleteEntry(spaceId, entry.id, RecurrenceAfterDelete.SKIP)
+            onUndoable("Lançamento apagado") { restore() }
+        }
+        SecondaryAction("Apagar e parar de repetir", runner) {
+            val rule = api.recurringRules(spaceId).find { it.id == recurrence.ruleId }
+            api.deleteEntry(spaceId, entry.id, RecurrenceAfterDelete.END)
+            onUndoable("Lançamento apagado e recorrência encerrada") {
+                rule?.let { api.restoreRecurring(spaceId, it) }
+                restore()
+            }
+        }
+        SecondaryAction(
+            if (entry.kind == EntryKind.EXPENSE) "Ainda não paguei, voltar para Previstos" else "Ainda não recebi, voltar para Previstos",
+            runner,
+        ) {
+            api.deleteEntry(spaceId, entry.id)
+            onUndoable("Voltou para Previstos") { restore() }
+        }
+    }
+}
+
+private suspend fun Api.restoreRecurring(spaceId: String, rule: RecurringRule) =
+    saveRecurring(spaceId, rule.id, RecurringInput(rule.entry, rule.intervalMonths))
 
 @Composable
 fun RecentDays(today: CalendarDate, typed: String, onSelect: (String) -> Unit) {

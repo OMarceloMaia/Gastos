@@ -18,6 +18,7 @@ import gastos.contracts.LedgerOptions
 import gastos.contracts.LoginRequest
 import gastos.contracts.MonthView
 import gastos.contracts.OutlookView
+import gastos.contracts.RecurrenceAfterDelete
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
 import gastos.contracts.SetupRequest
@@ -112,7 +113,14 @@ class Api(private val baseUrl: String) {
 
     suspend fun saveEntry(spaceId: String, id: String, entry: EntryInput) = putJson("/api/ledger/$spaceId/entries/$id", entry)
 
-    suspend fun deleteEntry(spaceId: String, id: String) = delete("/api/ledger/$spaceId/entries/$id")
+    suspend fun deleteEntry(spaceId: String, id: String, recurrence: RecurrenceAfterDelete = RecurrenceAfterDelete.PENDING) {
+        val option = when (recurrence) {
+            RecurrenceAfterDelete.PENDING -> ""
+            RecurrenceAfterDelete.SKIP -> "?recurring=skip"
+            RecurrenceAfterDelete.END -> "?recurring=end"
+        }
+        delete("/api/ledger/$spaceId/entries/$id$option")
+    }
 
     suspend fun balances(spaceId: String, date: CalendarDate): List<AccountBalance> =
         http.get("$baseUrl/api/ledger/$spaceId/balances?date=${date.iso}").orThrow().body()

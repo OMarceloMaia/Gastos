@@ -60,7 +60,7 @@ class RecurringService(private val database: Database) {
 
     suspend fun endRule(spaceId: String, id: String, from: Month) {
         val ended = database.transaction { c ->
-            c.execute("UPDATE recurring_rule SET last_month = ? WHERE id = ? AND space_id = ?", from.previous().iso, id, spaceId)
+            c.endRule(spaceId, id, from)
         }
         if (ended == 0) throw notFound()
     }
@@ -101,16 +101,6 @@ class RecurringService(private val database: Database) {
         }
     }
 
-    private fun Connection.setOccurrence(ruleId: String, month: Month, entryId: String?) {
-        execute(
-            """
-            INSERT INTO recurring_occurrence (rule_id, month, entry_id) VALUES (?, ?, ?)
-            ON CONFLICT (rule_id, month) DO UPDATE SET entry_id = excluded.entry_id
-            """,
-            ruleId, month.iso, entryId,
-        )
-    }
-
     private fun Connection.requireDue(spaceId: String, ruleId: String, month: Month) {
         val rule = rules("r.id = ? AND r.space_id = ?", ruleId, spaceId).firstOrNull() ?: throw notFound()
         if (!rule.isDueIn(month)) throw ApiFailure(400, "Nada previsto neste mês")
@@ -118,6 +108,23 @@ class RecurringService(private val database: Database) {
 
     private fun notFound() = ApiFailure(404, "Recorrência não encontrada")
 }
+
+/** Links the month to the entry that confirmed it. No entry means that the month was skipped. */
+internal fun Connection.setOccurrence(ruleId: String, month: Month, entryId: String?) {
+    execute(
+        """
+        INSERT INTO recurring_occurrence (rule_id, month, entry_id) VALUES (?, ?, ?)
+        ON CONFLICT (rule_id, month) DO UPDATE SET entry_id = excluded.entry_id
+        """,
+        ruleId, month.iso, entryId,
+    )
+}
+
+/** A rule that ended before stays as it is. Returns how many rules were found. */
+internal fun Connection.endRule(spaceId: String, id: String, from: Month): Int = execute(
+    "UPDATE recurring_rule SET last_month = MIN(COALESCE(last_month, '9999-12'), ?) WHERE id = ? AND space_id = ?",
+    from.previous().iso, id, spaceId,
+)
 
 /** What is due in the month and was neither confirmed nor skipped. Deleting a confirmed entry makes it pending again. */
 internal fun Connection.pendingEntries(spaceId: String, month: Month): List<PendingEntry> = rules(

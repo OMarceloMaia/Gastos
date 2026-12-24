@@ -103,6 +103,7 @@ private fun QuickEntryForm(
     val id = remember { newId() }
     var amount by remember { mutableStateOf("") }
     var categoryId by remember { mutableStateOf<String?>(null) }
+    var description by remember { mutableStateOf("") }
     var accountId by remember { mutableStateOf(options.accounts.firstOrNull()?.id) }
     val categories = options.categories.filter { it.kind == EntryKind.EXPENSE }
     val focus = remember { FocusRequester() }
@@ -119,7 +120,7 @@ private fun QuickEntryForm(
             money == null || money <= Money.ZERO -> runner.error = "Informe um valor, como 25,90"
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
-            else -> onSave(id, EntryInput(EntryKind.EXPENSE, money.cents, "", today.iso, account, category))
+            else -> onSave(id, EntryInput(EntryKind.EXPENSE, money.cents, description, today.iso, account, category))
         }
     }
 
@@ -151,6 +152,7 @@ private fun QuickEntryForm(
             )
         }
         Choices(categories, categories.find { it.id == categoryId }, { it.name }) { categoryId = it.id }
+        Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
         Text("Conta ou cartão", style = MaterialTheme.typography.titleSmall)
         Choices(options.accounts, options.accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
         ErrorText(runner.error)
@@ -158,7 +160,7 @@ private fun QuickEntryForm(
             Text("Lançar hoje")
         }
         LinkText("Outra data, parcelas, receita ou transferência", {
-            onMore(FormMode.NewEntry(amount = amount, categoryId = categoryId, accountId = accountId))
+            onMore(FormMode.NewEntry(amount = amount, description = description, categoryId = categoryId, accountId = accountId))
         })
     }
 }

@@ -62,9 +62,28 @@ data class Entry(
     val installments: Int,
     val paidInstallments: Int,
     val statementMonth: String?,
-    /** Whether it confirmed a recurring rule, such as rent. */
-    val isRecurring: Boolean = false,
-)
+    /** What this entry confirmed, when it came from a recurring rule such as rent. */
+    val recurrence: Recurrence? = null,
+) {
+    val isRecurring: Boolean get() = recurrence != null
+}
+
+/** One month of a recurring rule. */
+@Serializable
+data class Recurrence(val ruleId: String, val month: String)
+
+/** What happens to the rule when a confirmed entry is deleted. */
+@Serializable
+enum class RecurrenceAfterDelete {
+    /** The month becomes pending again. */
+    PENDING,
+
+    /** The month is over, and the next ones stay as they are. */
+    SKIP,
+
+    /** Nothing else is expected from that month on. */
+    END,
+}
 
 @Serializable
 data class CategoryTotal(val categoryId: String, val name: String, val amountCents: Long)

@@ -1,6 +1,7 @@
 package gastos.ledger
 
 import gastos.contracts.CardView
+import gastos.contracts.RecurrenceAfterDelete
 import gastos.model.CalendarDate
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -206,7 +207,13 @@ object LedgerFeature : ServerFeature {
                 call.respond(HttpStatusCode.NoContent)
             }
             delete("/entries/{id}") {
-                service.deleteEntry(call.space(), call.itemId())
+                val recurring = when (call.request.queryParameters["recurring"]) {
+                    null -> RecurrenceAfterDelete.PENDING
+                    "skip" -> RecurrenceAfterDelete.SKIP
+                    "end" -> RecurrenceAfterDelete.END
+                    else -> throw ApiFailure(400, "Opção inválida")
+                }
+                service.deleteEntry(call.space(), call.itemId(), recurring)
                 call.respond(HttpStatusCode.NoContent)
             }
 

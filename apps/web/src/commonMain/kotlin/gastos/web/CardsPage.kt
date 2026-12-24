@@ -116,11 +116,43 @@ fun CardsPage(
     if (editing == null) ErrorText(runner.error)
 }
 
+/** The cards of a space without their statements, to add, change or archive. */
 @Composable
-private fun CardHeader(card: Account, enabled: Boolean, onEdit: () -> Unit, onArchive: () -> Unit) {
+fun CardSettings(cards: List<Account>, runner: ActionRunner, save: suspend (id: String, AccountInput) -> Unit, archive: suspend (id: String) -> Unit) {
+    // The id of the card being edited. An id that is not in the list is a new card.
+    var editing by remember { mutableStateOf<String?>(null) }
+    val submit = { id: String, input: AccountInput ->
+        runner.run {
+            save(id, input)
+            editing = null
+        }
+    }
+    val edit = { id: String? ->
+        runner.error = null
+        editing = id
+    }
+
+    cards.forEach { card ->
+        if (card.id == editing) {
+            CardEditor(card, runner, onSave = { submit(card.id, it) }, onCancel = { edit(null) })
+        } else {
+            CardHeader(card, !runner.running, onEdit = { edit(card.id) }, onArchive = { runner.run { archive(card.id) } }, isListed = true)
+        }
+    }
+    val new = editing?.takeIf { id -> cards.none { it.id == id } }
+    if (new != null) {
+        CardEditor(null, runner, onSave = { submit(new, it) }, onCancel = { edit(null) })
+    } else {
+        TextButton(enabled = !runner.running, onClick = { edit(newId()) }) { Text("Novo cartão") }
+    }
+    if (editing == null) ErrorText(runner.error)
+}
+
+@Composable
+private fun CardHeader(card: Account, enabled: Boolean, onEdit: () -> Unit, onArchive: () -> Unit, isListed: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(card.name, style = MaterialTheme.typography.titleMedium)
+            Text(card.name, style = if (isListed) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium)
             card.card?.let {
                 Text(
                     "Fecha dia ${it.closingDay}, vence dia ${it.dueDay}",

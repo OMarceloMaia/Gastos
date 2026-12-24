@@ -3,6 +3,7 @@ package gastos.ledger
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
+import gastos.contracts.Recurrence
 import gastos.model.CalendarDate
 import gastos.model.CardCycle
 import gastos.model.Money
@@ -119,7 +120,8 @@ internal const val ENTRY_COLUMNS = """
     e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
     e.category_id, c.name AS category_name, e.created_by, a.closing_day IS NOT NULL AS on_card,
     e.installments, e.paid_installments, e.statement_month,
-    EXISTS (SELECT 1 FROM recurring_occurrence o WHERE o.entry_id = e.id) AS is_recurring
+    (SELECT o.rule_id FROM recurring_occurrence o WHERE o.entry_id = e.id LIMIT 1) AS rule_id,
+    (SELECT o.month FROM recurring_occurrence o WHERE o.entry_id = e.id LIMIT 1) AS rule_month
 """
 
 internal const val ENTRY_TABLES =
@@ -140,7 +142,7 @@ internal fun ResultSet.toEntry() = Entry(
     installments = getInt("installments"),
     paidInstallments = getInt("paid_installments"),
     statementMonth = getString("statement_month"),
-    isRecurring = getInt("is_recurring") == 1,
+    recurrence = getString("rule_id")?.let { Recurrence(it, getString("rule_month")) },
 )
 
 internal fun Connection.entries(where: String, vararg values: Any?): List<Entry> = query(

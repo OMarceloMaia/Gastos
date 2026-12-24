@@ -56,6 +56,14 @@ fun SettingsPage(
         archive = { id -> api.archiveAccount(spaceId, id); onChanged() },
     )
 
+    Section("Cartões do espaço $spaceName")
+    CardSettings(
+        cards = options.accounts.filter { it.card != null },
+        runner = rememberActionRunner(onLoggedOut),
+        save = { id, card -> api.saveAccount(spaceId, id, card); onChanged() },
+        archive = { id -> api.archiveAccount(spaceId, id); onChanged() },
+    )
+
     listOf(EntryKind.EXPENSE to "Categorias de gasto", EntryKind.INCOME to "Categorias de receita").forEach { (kind, title) ->
         Section(title)
         EditableNames(
