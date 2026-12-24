@@ -1,0 +1,19 @@
+manifestVersion: 1
+id: casa-gastos
+category: finance
+name: Gastos
+version: "0.1.0"
+tagline: Gastos pessoais e da casa
+description: >-
+  Controle de gastos pessoais e compartilhados, com os dados guardados em casa.
+  A senha mostrada pelo Umbrel é o código para criar a primeira conta.
+developer: SEU_USUARIO
+website: https://github.com/SEU_USUARIO/gastos
+repo: https://github.com/SEU_USUARIO/gastos
+support: https://github.com/SEU_USUARIO/gastos/issues
+dependencies: []
+port: 3847
+gallery: []
+path: ""
+defaultUsername: ""
+deterministicPassword: true

@@ -1,0 +1,21 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: casa-gastos_server_1
+      APP_PORT: 8080
+      # The Android app cannot go through the Umbrel login; the API has its own.
+      PROXY_AUTH_WHITELIST: "/api/*"
+
+  server:
+    image: ghcr.io/SEU_USUARIO/gastos:0.1.0
+    user: "1000:1000"
+    restart: on-failure
+    stop_grace_period: 1m
+    environment:
+      APP_VERSION: "0.1.0"
+      JAVA_OPTS: "-Xmx256m"
+      SETUP_CODE: ${APP_PASSWORD}
+    volumes:
+      - ${APP_DATA_DIR}/data:/data

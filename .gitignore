@@ -1,0 +1,11 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+/data/
+local.properties
+*.iml
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
