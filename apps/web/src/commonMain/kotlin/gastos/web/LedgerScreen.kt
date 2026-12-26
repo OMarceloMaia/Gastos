@@ -121,8 +121,11 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         try {
             loadError = null
             if (spaces.isEmpty()) {
-                users = api.users()
-                spaces = api.spaces()
+                coroutineScope {
+                    val everyone = async { api.users() }
+                    spaces = api.spaces()
+                    users = everyone.await()
+                }
             }
             val space = spaceId ?: spaces.first().id
             val today = platform.today()
@@ -266,7 +269,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                                     page = Page.BudgetPage(data.month)
                                                 }
                                                 MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
-                                                    OutlookPanel(data.outlook, outlookMonth) { outlookMonth = it }
+                                                    OutlookPanel(data.outlook, outlookMonth, isWide) { outlookMonth = it }
                                                 } else {
                                                     ForecastPanel(
                                                         data.forecast, data.forecastDays, platform.today(), forecastActions.onAccounts,

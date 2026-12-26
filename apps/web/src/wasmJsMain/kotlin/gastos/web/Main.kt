@@ -13,6 +13,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.LoadedFont
 import androidx.compose.ui.window.ComposeViewport
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 private fun pageOrigin(): String = js("window.location.origin")
 
@@ -25,6 +28,8 @@ private fun currentDay(): Int = js("new Date().getDate()")
 private fun prefersReducedMotion(): Boolean = js("window.matchMedia('(prefers-reduced-motion: reduce)').matches")
 
 private fun navigateTo(url: String): Unit = js("window.location.assign(url)")
+
+private fun removeLoadingPage(): Unit = js("document.getElementById('loading')?.remove()")
 
 /** The limit is the same as on the server. */
 private fun pickTextFile(onText: (name: String, text: String) -> Unit, onFailure: (name: String) -> Unit): Unit = js(
@@ -47,13 +52,16 @@ private fun pickTextFile(onText: (name: String, text: String) -> Unit, onFailure
 )
 
 private suspend fun loadFont(api: Api): FontFamily = try {
-    FontFamily(
-        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold).map { weight ->
-            val name = "geist-${weight.weight}"
-            val data = api.file("/fonts/$name.ttf")
-            LoadedFont(name, { data }, weight, FontStyle.Normal)
-        },
-    )
+    coroutineScope {
+        val fonts = listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold).map { weight ->
+            async {
+                val name = "geist-${weight.weight}"
+                val data = api.file("/fonts/$name.ttf")
+                LoadedFont(name, { data }, weight, FontStyle.Normal)
+            }
+        }
+        FontFamily(fonts.awaitAll())
+    }
 } catch (_: Throwable) {
     // The app works with the default font too.
     FontFamily.Default
@@ -73,7 +81,10 @@ fun main() {
     ComposeViewport("app") {
         // Waits for the font, so the text does not change under the person's eyes.
         var font by remember { mutableStateOf<FontFamily?>(null) }
-        LaunchedEffect(Unit) { font = loadFont(api) }
+        LaunchedEffect(Unit) {
+            font = loadFont(api)
+            removeLoadingPage()
+        }
         font?.let { App(api, platform, it) }
     }
 }

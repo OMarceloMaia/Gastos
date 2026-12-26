@@ -3,11 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Gastos</title>
-  <style>html,body,#app{margin:0;width:100%;height:100%;overflow:hidden}</style>
+  <style>
+    html,body,#app{margin:0;width:100%;height:100%;overflow:hidden}
+    #loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+      padding:24px;text-align:center;font:16px/1.4 system-ui,sans-serif;background:#fff;color:#0b0d14}
+    #loading b{font-size:28px}
+    #loading i{width:120px;height:4px;border-radius:2px;background:#d6deff;overflow:hidden}
+    #loading i::after{content:"";display:block;width:40%;height:100%;border-radius:2px;background:#113ee0;animation:run 1.2s ease-in-out infinite}
+    #loading button{display:none;font:inherit;font-weight:600;padding:12px 24px;border:0;border-radius:24px;background:#113ee0;color:#fff}
+    #loading.failed i{display:none}
+    #loading.failed button{display:block}
+    @keyframes run{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+    @media (prefers-color-scheme:dark){#loading{background:#0b0d14;color:#fff}#loading i{background:#262b3d}}
+  </style>
 </head>
 <body>
   <div id="app"></div>
+  <div id="loading" role="status">
+    <b>Gastos</b>
+    <i></i>
+    <span>Abrindo…</span>
+    <button onclick="location.reload()">Tentar de novo</button>
+  </div>
+  <script>
+    // The app removes #loading when it starts. Until then, any error means that a file did not arrive.
+    const say = (text, failed) => {
+      const box = document.getElementById('loading');
+      if (!box || box.classList.contains('failed')) return;
+      box.classList.toggle('failed', failed);
+      box.querySelector('span').textContent = text;
+    };
+    const fail = () => say('Não consegui carregar o app. Confira a conexão com o servidor.', true);
+    window.addEventListener('error', fail, true);
+    window.addEventListener('unhandledrejection', fail);
+    setTimeout(() => say('A conexão está lenta. Ainda carregando…', false), 8000);
+  </script>
   <script src="gastos.js"></script>
 </body>
 </html>

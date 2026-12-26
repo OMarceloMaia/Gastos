@@ -31,6 +31,8 @@ import gastos.contracts.SetupRequest
 import gastos.contracts.SystemStatus
 import gastos.contracts.User
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 private sealed interface Screen {
     data object Loading : Screen
@@ -47,9 +49,11 @@ fun App(api: Api, platform: Platform, font: FontFamily) {
     LaunchedEffect(attempt) {
         screen = Screen.Loading
         screen = try {
-            val status = api.status()
-            val user = api.me()
-            if (user == null) Screen.LoggedOut(status) else Screen.LoggedIn(user)
+            coroutineScope {
+                val status = async { api.status() }
+                val user = async { api.me() }
+                user.await()?.let { Screen.LoggedIn(it) } ?: Screen.LoggedOut(status.await())
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

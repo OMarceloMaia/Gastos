@@ -14,12 +14,14 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class ApplicationTest {
 
@@ -194,11 +196,37 @@ class ApplicationTest {
         }
     }
 
+    @Test
+    fun theBrowserKeepsTheWebAppUntilItChanges() {
+        val dir = Files.createTempDirectory("web").toFile()
+        dir.resolve("index.html").writeText("""<script src="gastos.js"></script>""")
+        dir.resolve("a1b2.wasm").writeText("wasm")
+        suspend fun ApplicationTestBuilder.script() = client.get("/").run {
+            assertEquals("no-cache", headers[HttpHeaders.CacheControl])
+            Regex("gastos\\.js\\?v=\\w{16}").find(bodyAsText())?.value.orEmpty()
+        }
+        val scripts = listOf("one", "two", "two").map { content ->
+            dir.resolve("gastos.js").writeText(content)
+            lateinit var script: String
+            onNewServer(dir) { _, _ ->
+                script = script()
+                for (path in listOf(script, "a1b2.wasm")) {
+                    assertContains(client.get("/$path").headers[HttpHeaders.CacheControl].orEmpty(), "max-age=31536000")
+                }
+                assertEquals("application/wasm", client.get("/a1b2.wasm").headers[HttpHeaders.ContentType])
+                assertEquals(content, client.get("/$script").bodyAsText())
+                assertEquals(HttpStatusCode.NotFound, client.get("/missing.js").status)
+            }
+            script
+        }
+        assertTrue(scripts.all { it.isNotEmpty() } && scripts[0] != scripts[1] && scripts[1] == scripts[2], scripts.toString())
+    }
+
     /** Runs with one signed in person, and the ids of the personal and the home space. */
-    private fun onNewServer(block: suspend ApplicationTestBuilder.(session: String, spaces: List<String>) -> Unit) = testApplication {
+    private fun onNewServer(web: File? = null, block: suspend ApplicationTestBuilder.(session: String, spaces: List<String>) -> Unit) = testApplication {
         val dir = Files.createTempDirectory("gastos")
         val database = Database.open(dir.resolve("test.db"), features.associate { it.id to it.migrations })
-        application { gastos(database, Config("test", "abc", secureCookie = false), features, dir.toFile()) }
+        application { gastos(database, Config("test", "abc", secureCookie = false), features, web ?: dir.toFile()) }
         val setup = post("/api/identity/setup", """{"code":"abc","username":"ana","name":"Ana","password":"a-long-password"}""", null)
         val session = assertNotNull(setup.headers[HttpHeaders.SetCookie]).substringBefore(';')
         block(session, get("/api/spaces", session).ids())

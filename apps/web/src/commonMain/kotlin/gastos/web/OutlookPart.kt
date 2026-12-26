@@ -1,149 +1,145 @@
-@file:OptIn(ExperimentalLayoutApi::class)
-
 package gastos.web
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gastos.contracts.InstallmentPlan
 import gastos.contracts.OutlookMonth
 import gastos.contracts.OutlookView
 import gastos.model.Money
 import gastos.model.Month
-import kotlin.math.abs
 
 // The next twelve months, inside the Forecast tab.
 
 private val OutlookMonth.date: Month get() = checkNotNull(Month.parse(month))
 
-private val OutlookMonth.leftCents: Long get() = incomeCents - fixedCents - installmentsCents - estimateCents
+private val OutlookMonth.leftCents: Long get() = incomeCents - fixedCents - purchasesCents - estimateCents
+
+/** The bills and what was already bought, with no estimate. */
+private val OutlookMonth.knownCents: Long get() = fixedCents + purchasesCents
+
+private val OutlookMonth.outCents: Long get() = knownCents + estimateCents
 
 @Composable
-fun OutlookPanel(outlook: OutlookView, selected: Int, onSelect: (Int) -> Unit) {
-    val left = outlook.months.sumOf { it.leftCents }
-    val hasIncome = outlook.months.any { it.incomeCents > 0 }
-    BigNumber(if (left >= 0) "Deve sobrar em 12 meses" else "Deve faltar em 12 meses", abs(left))
+fun OutlookPanel(outlook: OutlookView, selected: Int, isWide: Boolean, onSelect: (Int) -> Unit) {
+    val month = outlook.months[selected]
+    if (outlook.months.all { it.incomeCents == 0L && it.outCents == 0L }) {
+        MonthNumber(outlook, month)
+        Text("Contas recorrentes, parcelas e a média dos seus gastos aparecem aqui, mês a mês.")
+    } else if (isWide) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(56.dp), Alignment.Bottom) {
+            Column(Modifier.width(320.dp), Arrangement.spacedBy(20.dp)) {
+                MonthNumber(outlook, month)
+                MonthAmounts(outlook, month, columns = 1)
+            }
+            Box(Modifier.weight(1f)) { MonthsChart(outlook, selected, 300.dp, onSelect) }
+        }
+    } else {
+        MonthNumber(outlook, month)
+        MonthsChart(outlook, selected, 236.dp, onSelect)
+        MonthAmounts(outlook, month, columns = 2)
+    }
+}
+
+/** What is already known, and then what the month should reach. */
+@Composable
+private fun MonthNumber(outlook: OutlookView, month: OutlookMonth) {
+    val name = if (month.date.year == outlook.months.first().date.year) month.date.name else month.date.label
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+        BigNumber("Gastos reais em $name", month.knownCents)
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(20.dp)) {
+            Figure("Com a estimativa", month.outCents, Modifier.weight(1f))
+            Figure("12 meses com estimativa", outlook.months.sumOf { it.outCents }, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun MonthsChart(outlook: OutlookView, selected: Int, height: Dp, onSelect: (Int) -> Unit) = StackedMonths(
+    outlook.months.map { month ->
+        StackedMonth(
+            name = month.date.shortName,
+            incomeCents = month.incomeCents,
+            partsCents = listOf(month.fixedCents, month.purchasesCents, month.estimateCents),
+            description = "${month.date.label}, gastos reais de ${Money(month.knownCents).format()} e " +
+                "${Money(month.outCents).format()} com a estimativa",
+        )
+    },
+    selected, height, onSelect,
+)
+
+/** The legend of the chart, with the amounts of the chosen month. */
+@Composable
+private fun MonthAmounts(outlook: OutlookView, month: OutlookMonth, columns: Int) {
+    val colors = chartColors
+    val rows: List<@Composable RowScope.() -> Unit> = listOf(
+        { AmountRow("Entra", month.incomeCents, colors.line, isLine = true) },
+        { AmountRow("Contas fixas", month.fixedCents, colors.line) },
+        { AmountRow("Já no cartão", month.purchasesCents, colors.second) },
+        { AmountRow("Estimativa", month.estimateCents, colors.third) },
+    )
+    Column(Modifier.fillMaxWidth()) {
+        rows.chunked(columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(20.dp)) { row.forEach { it() } }
+        }
+    }
     Text(
-        if (hasIncome) {
-            "O espaço entre a coluna e o traço é o que sobra no mês"
-        } else {
-            "Cadastre o salário como recorrente para ver quanto sobra"
+        when (outlook.estimateMonths) {
+            0 -> "A estimativa é o que falta para repetir os gastos avulsos deste mês."
+            1 -> "A estimativa é o que falta para repetir os gastos avulsos do mês passado."
+            else -> "A estimativa é o que falta para chegar à média de gastos avulsos dos últimos ${outlook.estimateMonths} meses."
         },
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyMedium,
     )
-    StackedMonths(
-        outlook.months.map { month ->
-            StackedMonth(
-                name = month.date.shortName,
-                incomeCents = month.incomeCents,
-                partsCents = listOf(month.fixedCents, month.installmentsCents, month.estimateCents),
-                description = "${month.date.label}, ${leftText(month.leftCents)}",
-            )
-        },
-        selected, onSelect,
-    )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        LegendItem("Entra", chartColors.line, isLine = true)
-        LegendItem("Contas fixas", chartColors.line)
-        LegendItem("Parcelas", chartColors.second)
-        LegendItem("Estimativa do resto", chartColors.third)
-    }
 }
 
-private fun leftText(cents: Long) = (if (cents >= 0) "sobram " else "faltam ") + Money(abs(cents)).format()
+@Composable
+private fun RowScope.AmountRow(name: String, cents: Long, color: Color, isLine: Boolean = false) {
+    Column(Modifier.weight(1f)) {
+        HorizontalDivider(color = chartColors.track)
+        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            LegendItem(name, color, Modifier.weight(1f), isLine)
+            Text(Money(rollingCents(cents)).formatWhole(), fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
 
 @Composable
 fun OutlookBody(outlook: OutlookView, selected: Int, isWide: Boolean, onAccounts: () -> Unit, onRecurring: () -> Unit) {
     TwoColumns(
         isWide,
-        first = {
-            MonthDetails(outlook, outlook.months[selected], onRecurring)
-            BalanceByMonth(outlook, selected, onAccounts)
-        },
+        first = { BalanceByMonth(outlook, selected, onAccounts, onRecurring) },
         second = { InstallmentsSection(outlook) },
     )
 }
 
-/** Each part starts where the previous one ends, down to what is left. */
 @Composable
-private fun MonthDetails(outlook: OutlookView, month: OutlookMonth, onRecurring: () -> Unit) {
-    val left = month.leftCents
-    val out = month.incomeCents - left
-    val scale = maxOf(month.incomeCents, out, 1L).toFloat()
-    val colors = chartColors
-    Section(
-        month.date.label.replaceFirstChar(Char::uppercase), "Toque num mês do gráfico para trocar",
-        action = { LinkText("Recorrentes", onRecurring) },
-    ) {
-        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-            StepRow("Entra", month.incomeCents, 0f, month.incomeCents / scale, colors.comparisonColumn)
-            StepRow("Contas fixas", month.fixedCents, 0f, month.fixedCents / scale, colors.line)
-            StepRow("Parcelas", month.installmentsCents, month.fixedCents / scale, month.installmentsCents / scale, colors.second)
-            StepRow(
-                "Estimativa", month.estimateCents, (month.fixedCents + month.installmentsCents) / scale,
-                month.estimateCents / scale, colors.third,
-            )
-            if (left >= 0) {
-                StepRow("Sobra", left, out / scale, left / scale, MaterialTheme.colorScheme.onSurface, isTotal = true)
-            } else {
-                StepRow("Falta", -left, month.incomeCents / scale, -left / scale, MaterialTheme.colorScheme.error, isTotal = true)
-            }
-        }
-        val source = when (outlook.estimateMonths) {
-            0 -> "A estimativa usa os gastos avulsos deste mês até agora."
-            1 -> "A estimativa usa os gastos avulsos do mês passado."
-            else -> "A estimativa é a média dos gastos avulsos dos últimos ${outlook.estimateMonths} meses."
-        }
-        Text(source, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun StepRow(name: String, cents: Long, start: Float, length: Float, color: Color, isTotal: Boolean = false) {
-    val from by animateFloatAsState(start, tween(500))
-    val size by animateFloatAsState(length, tween(500))
-    val weight = if (isTotal) FontWeight.SemiBold else FontWeight.Normal
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Text(name, Modifier.width(100.dp), fontWeight = weight, maxLines = 1)
-        Canvas(Modifier.weight(1f).height(10.dp)) {
-            val width = this.size.width * size
-            drawRoundRect(color, Offset(this.size.width * from, 0f), Size(width, this.size.height), CornerRadius(minOf(3.dp.toPx(), width / 2)))
-        }
-        Text(
-            Money(rollingCents(cents)).formatWhole(), Modifier.width(72.dp),
-            fontWeight = weight, maxLines = 1, textAlign = TextAlign.End,
-        )
-    }
-}
-
-@Composable
-private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -> Unit) {
+private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -> Unit, onRecurring: () -> Unit) {
     val start = outlook.startCents
     if (start == null) {
-        Section("Saldo no fim de cada mês", "Informe o saldo das contas para ver esta linha", action = { LinkText("Informar", onAccounts) }) {}
+        Section(
+            "Saldo no fim de cada mês", "Informe o saldo das contas para ver esta linha",
+            action = { LinkText("Recorrentes", onRecurring) },
+        ) { LinkText("Informar saldo", onAccounts) }
         return
     }
     val balances = outlook.months.runningFold(start) { balance, month -> balance + month.leftCents }.drop(1)
@@ -153,6 +149,7 @@ private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -
     Section(
         "Saldo no fim de cada mês", "${Money(balance).format()} no fim de ${month.label}",
         isAlert = balance < 0,
+        action = { LinkText("Recorrentes", onRecurring) },
     ) {
         LineChart(
             lines = listOf(ChartLine(points, chartColors.line, filled = true)),

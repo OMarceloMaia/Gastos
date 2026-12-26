@@ -13,12 +13,10 @@ import gastos.server.ServerContext
 import gastos.server.ServerFeature
 import gastos.spaces.SpacesFeature
 import gastos.spaces.SpacesService
-import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
-import io.ktor.server.http.content.staticFiles
 import io.ktor.server.plugins.compression.Compression
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.ratelimit.RateLimit
@@ -69,9 +67,6 @@ fun Application.gastos(database: Database, config: Config, features: List<Server
                 handle { call.respond(HttpStatusCode.NotFound, ApiError("Endereço não encontrado")) }
             }
         }
-        staticFiles("/", webDir) {
-            default("index.html")
-            contentType { if (it.extension == "wasm") ContentType("application", "wasm") else null }
-        }
+        webApp(webDir)
     }
 }

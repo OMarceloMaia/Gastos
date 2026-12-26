@@ -32,8 +32,11 @@ import gastos.contracts.User
 import gastos.model.CalendarDate
 import gastos.model.Month
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
@@ -48,12 +51,21 @@ import io.ktor.http.content.TextContent
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 
 class ApiException(message: String, val sessionEnded: Boolean = false) : Exception(message)
 
 class Api(private val baseUrl: String) {
     private val http = HttpClient {
         install(ContentNegotiation) { json() }
+        // A phone that changes networks may never get an answer.
+        install(HttpTimeout) { requestTimeoutMillis = 20_000 }
+        HttpResponseValidator {
+            handleResponseExceptionWithRequest { cause, _ ->
+                if (cause is CancellationException || cause is ApiException) throw cause
+                throw ApiException("Sem resposta do servidor. Confira a conexão e tente de novo.")
+            }
+        }
     }
 
     /** A file served next to the page, such as a font. */
@@ -178,6 +190,7 @@ class Api(private val baseUrl: String) {
     }
 
     private suspend fun postFile(path: String, file: String): HttpResponse = http.post("$baseUrl$path") {
+        timeout { requestTimeoutMillis = 120_000 }
         setBody(TextContent(file, ContentType.Application.Json))
     }.orThrow()
 

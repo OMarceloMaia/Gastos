@@ -244,9 +244,9 @@ data class OutlookMonth(
     val incomeCents: Long,
     /** Recurring expenses and what was already recorded with a date in the month. */
     val fixedCents: Long,
-    /** Card installments on the statements due in the month. */
-    val installmentsCents: Long,
-    /** What usually goes out besides the rest, or what is already on the statements when that is more. */
+    /** What was already bought on the cards for the statements due in the month, in installments or not. */
+    val purchasesCents: Long,
+    /** What is still missing to reach what usually goes out in a month besides bills and installments. */
     val estimateCents: Long,
 )
 

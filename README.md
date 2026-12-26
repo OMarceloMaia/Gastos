@@ -48,7 +48,7 @@ Open http://localhost:8080. The setup code for the first account is printed in t
   belong to statements. A statement is named after the month in which it is due. Paying it is a transfer to the card.
 - A budget is a set of limits by category. It is valid from its month until the next one saved, so past months never change.
 - The estimate for the next months is the average of the last three closed ones, leaving out recurring entries and installments.
-  Cards are averaged by statement, and a statement that already has more than the average uses its real amount.
+  Cards are averaged by statement, and what is already on a statement counts as spent, not as an estimate.
 - A card purchase counts in the month its statement is due, one installment at a time, in the Summary, the budget, the
   Entries and the Forecast. The purchase date only decides the statement.
 - What repeats on a credit card is never confirmed by hand. It is recorded when its month begins, and until then it shows up

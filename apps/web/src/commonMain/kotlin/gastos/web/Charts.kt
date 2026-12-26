@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import gastos.model.Money
 
 /** A place on a chart. [x] goes from 0, on the left, to 1, on the right. */
@@ -240,53 +241,98 @@ private const val COLUMN_HEIGHT = 112f
 /** A month with what comes in and the parts of what goes out, from the bottom up. */
 class StackedMonth(val name: String, val incomeCents: Long, val partsCents: List<Long>, val description: String)
 
-/** The gap between a column and its dash is what is left in the month. */
+/**
+ * What goes out is above each column, and the gap up to the dash is what is left. A month where more goes out than comes
+ * in has its amount on a plate. When the whole amounts do not fit, they are in thousands.
+ */
 @Composable
-fun StackedMonths(months: List<StackedMonth>, selected: Int, onSelect: (Int) -> Unit) {
+fun StackedMonths(months: List<StackedMonth>, selected: Int, height: Dp, onSelect: (Int) -> Unit) {
     val colors = chartColors
     val partColors = listOf(colors.line, colors.second, colors.third)
     val highest = maxOf(months.maxOf { maxOf(it.incomeCents, it.partsCents.sum()) }, 1L)
     val grown = entrance(1300)
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp)) {
-        months.forEachIndexed { index, month ->
-            val background by animateColorAsState(
-                if (index == selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent, tween(300),
-            )
-            Box(
-                Modifier.weight(1f).height(208.dp).clip(RoundedCornerShape(12.dp)).background(background)
-                    .clickable { onSelect(index) }.semantics { contentDescription = month.description }
-                    .drawBehind {
-                        val part = grown.value.forItem(index, months.size)
-                        val floor = size.height - 30.dp.toPx()
-                        val space = floor - 12.dp.toPx()
-                        val width = minOf(size.width - 6.dp.toPx(), 28.dp.toPx())
-                        val start = (size.width - width) / 2
-                        var bottom = floor
-                        month.partsCents.forEachIndexed { at, cents ->
-                            val height = space * cents / highest * part
-                            if (height > 0f) {
-                                drawRoundRect(
-                                    partColors[at], Offset(start, bottom - height), Size(width, height),
-                                    CornerRadius(minOf(3.dp.toPx(), height / 2)),
-                                )
-                                bottom -= height + 2.dp.toPx()
-                            }
-                        }
-                        if (month.incomeCents > 0) {
-                            val y = floor - space * month.incomeCents / highest
-                            val reach = (width / 2 + 3.dp.toPx()) * part
-                            drawLine(
-                                colors.line, Offset(size.width / 2 - reach, y), Offset(size.width / 2 + reach, y), 2.dp.toPx(),
-                                StrokeCap.Round,
-                            )
-                        }
-                    },
-                Alignment.BottomCenter,
-            ) {
-                Text(month.name, Modifier.padding(bottom = 7.dp), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+    val measurer = rememberTextMeasurer()
+    val onPlate = MaterialTheme.colorScheme.onPrimary
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val isRoomy = maxWidth >= 480.dp
+        val gap = if (isRoomy) 8.dp else 3.dp
+        val style = MaterialTheme.typography.bodySmall.copy(
+            fontSize = if (isRoomy) 14.sp else 12.sp, fontWeight = FontWeight.SemiBold,
+        )
+        val whole = months.map { Money(it.partsCents.sum()).formatWhole() }
+        val room = with(LocalDensity.current) { ((maxWidth - gap * (months.size - 1)) / months.size).toPx() }
+        val fits = whole.all { measurer.measure(it, style).size.width <= room }
+        val amounts = if (fits) whole else months.map { thousands(it.partsCents.sum()) }
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+            SmallText(if (fits) "Em cima das colunas, o total com a estimativa" else "Em cima das colunas, o total com a estimativa, em mil")
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(gap)) {
+                months.forEachIndexed { index, month ->
+                    val background by animateColorAsState(
+                        if (index == selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent, tween(300),
+                    )
+                    Box(
+                        Modifier.weight(1f).height(height).clip(RoundedCornerShape(12.dp)).background(background)
+                            .clickable { onSelect(index) }.semantics { contentDescription = month.description }
+                            .drawBehind {
+                                val part = grown.value.forItem(index, months.size)
+                                val floor = size.height - 30.dp.toPx()
+                                val space = floor - 28.dp.toPx()
+                                val width = minOf(size.width - 6.dp.toPx(), 40.dp.toPx())
+                                val start = (size.width - width) / 2
+                                val out = month.partsCents.sum()
+                                var below = 0L
+                                month.partsCents.forEachIndexed { at, cents ->
+                                    // The gap comes out of the part, so the column still ends at the right height.
+                                    val cut = if (below + cents < out) 2.dp.toPx() else 0f
+                                    val length = maxOf(space * cents / highest * part - cut, 0f)
+                                    drawRoundRect(
+                                        partColors[at], Offset(start, floor - space * below / highest * part - length), Size(width, length),
+                                        CornerRadius(minOf(3.dp.toPx(), length / 2)),
+                                    )
+                                    below += cents
+                                }
+                                val bottom = floor - space * out / highest * part
+                                val income = floor - space * month.incomeCents / highest
+                                if (month.incomeCents > 0) {
+                                    val reach = (width / 2 + 3.dp.toPx()) * part
+                                    drawLine(
+                                        colors.line, Offset(size.width / 2 - reach, income), Offset(size.width / 2 + reach, income),
+                                        2.dp.toPx(), StrokeCap.Round,
+                                    )
+                                }
+                                if (out > 0) {
+                                    val isShort = month.incomeCents in 1..<out
+                                    val label = measurer.measure(amounts[index], style)
+                                    var top = bottom - label.size.height - 1.dp.toPx()
+                                    // The dash would cross the amount, so the amount goes above it.
+                                    if (month.incomeCents > 0 && income > top - 2.dp.toPx() && income < bottom) {
+                                        top = income - label.size.height - 3.dp.toPx()
+                                    }
+                                    val left = (size.width - label.size.width) / 2
+                                    if (isShort) {
+                                        drawRoundRect(
+                                            colors.line, Offset(maxOf(left - 4.dp.toPx(), 0f), top),
+                                            Size(minOf(label.size.width + 8.dp.toPx(), size.width), label.size.height.toFloat()),
+                                            CornerRadius(6.dp.toPx()), alpha = part,
+                                        )
+                                    }
+                                    drawText(label, if (isShort) onPlate else colors.line, Offset(left, top), alpha = part)
+                                }
+                            },
+                        Alignment.BottomCenter,
+                    ) {
+                        Text(month.name, Modifier.padding(bottom = 7.dp), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
         }
     }
+}
+
+/** Example: 4.079,20 is 4,1. */
+private fun thousands(cents: Long): String {
+    val tenths = (cents + 5_000) / 10_000
+    return if (tenths >= 1000) "${(tenths + 5) / 10}" else "${tenths / 10},${tenths % 10}"
 }
 
 /** How much of the whole was used, from 0 to 1. The [mark] shows where it could be by now. */
@@ -387,8 +433,8 @@ private const val FLOW_HEIGHT = 216f
 private const val FLOW_GAP = 19f
 
 @Composable
-fun LegendItem(name: String, color: Color, isLine: Boolean = false) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+fun LegendItem(name: String, color: Color, modifier: Modifier = Modifier, isLine: Boolean = false) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         val mark = if (isLine) Modifier.size(14.dp, 2.dp) else Modifier.size(10.dp).clip(RoundedCornerShape(3.dp))
         Box(mark.background(color))
         SmallText(name)

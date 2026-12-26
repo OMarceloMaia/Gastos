@@ -225,7 +225,7 @@ class OverviewServiceTest {
         assertEquals("2027-01", outlook.months.first().month)
         assertEquals(List(12) { 620000L }, outlook.months.map { it.incomeCents })
         assertEquals(listOf(161990L, 168990L, 161990L, 257990L), outlook.months.take(4).map { it.fixedCents })
-        assertEquals(listOf(33300L, 33300L, 33300L, 0L), outlook.months.take(4).map { it.installmentsCents })
+        assertEquals(listOf(33300L, 33300L, 33300L, 0L), outlook.months.take(4).map { it.purchasesCents })
         val plan = outlook.installments.single()
         assertEquals(listOf("Tênis", 33300L, 3, "2027-03"), listOf(plan.description, plan.installmentCents, plan.remaining, plan.lastMonth))
         // Internet and the yearly bill that nobody confirmed in April leave before January.
@@ -244,7 +244,9 @@ class OverviewServiceTest {
         // One closed statement, from November, and nothing on the one from December.
         balances.saveTransfer("home", "ana", id(), TransferInput(20000, "", today.iso, bank(), card, "2026-11"))
         val outlook = outlooks.outlook("home", today)
-        assertEquals(listOf(50000L, 20000L, 20000L), outlook.months.take(3).map { it.estimateCents })
+        // January already has more than usual, so there is nothing left to estimate.
+        assertEquals(listOf(50000L, 0L, 0L), outlook.months.take(3).map { it.purchasesCents })
+        assertEquals(listOf(0L, 20000L, 20000L), outlook.months.take(3).map { it.estimateCents })
         assertEquals(1, outlook.estimateMonths)
         assertEquals(List(12) { 3990L }, outlook.months.map { it.fixedCents })
         assertEquals(80000L, outlook.startCents)
@@ -260,7 +262,8 @@ class OverviewServiceTest {
         save(input(9000, onCard = true))
         save(input(1000))
         val outlook = outlooks.outlook("home", today)
-        assertEquals(List(12) { 10000L }, outlook.months.map { it.estimateCents })
+        assertEquals(List(12) { 10000L }, outlook.months.map { it.purchasesCents + it.estimateCents })
+        assertEquals(9000L to 1000L, outlook.months.first().let { it.purchasesCents to it.estimateCents })
         assertEquals(0, outlook.estimateMonths)
     }
 

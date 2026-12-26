@@ -41,9 +41,10 @@ class OutlookService(private val database: Database) {
                     incomeCents = total(EntryKind.INCOME) +
                         statement.filter { it.entry.kind == EntryKind.INCOME }.sumOf { it.amountCents },
                     fixedCents = total(EntryKind.EXPENSE) + statement.filter { it.entry.isRecurring }.spent(),
-                    installmentsCents = statement.filter { it.entry.installments > 1 }.spent(),
+                    purchasesCents = statement.filterNot { it.entry.isRecurring }.spent(),
                     // The next statement may already have more than a usual one.
-                    estimateCents = usual.cents + maxOf(usualOnCards.cents, statement.filter { it.entry.isVariable }.spent()),
+                    estimateCents = usual.cents +
+                        maxOf(usualOnCards.cents - statement.filter { it.entry.isVariable }.spent(), 0L),
                 )
             },
             installments = installments.groupBy { it.entry.id }.values.map { items ->
