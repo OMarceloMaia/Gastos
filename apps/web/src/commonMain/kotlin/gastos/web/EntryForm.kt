@@ -146,21 +146,28 @@ fun EntryForm(
     val isSplit = frequency == Frequency.INSTALLMENTS
     val count = if (isSplit) installments.toIntOrNull() ?: 0 else 1
 
-    suspend fun send(input: EntryInput, month: Month) = when (mode) {
+    // What has a future date waits for the confirmation. A card charges alone, so nothing waits there.
+    fun waits(day: CalendarDate) = !onCard && day > platform.today()
+
+    suspend fun send(input: EntryInput, day: CalendarDate) = when (mode) {
         is FormMode.NewEntry -> if (frequency.months == 0) {
-            api.saveEntry(spaceId, newEntryId, input)
+            if (waits(day)) api.saveBill(spaceId, newEntryId, input) else api.saveEntry(spaceId, newEntryId, input)
         } else {
             api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), frequency.months))
-            api.confirmRecurring(spaceId, newRuleId, month, ConfirmInput(newEntryId, input))
+            if (waits(day)) Unit else api.confirmRecurring(spaceId, newRuleId, day.month, ConfirmInput(newEntryId, input))
         }
         is FormMode.EditEntry -> api.saveEntry(spaceId, mode.entry.id, input)
-        is FormMode.ConfirmPending ->
-            api.confirmRecurring(spaceId, mode.pending.ruleId, mode.month, ConfirmInput(newEntryId, input))
+        is FormMode.ConfirmPending -> if (mode.pending.repeats) {
+            api.confirmRecurring(spaceId, mode.pending.id, mode.month, ConfirmInput(newEntryId, input))
+        } else {
+            api.confirmBill(spaceId, mode.pending.id, input)
+        }
         FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, frequency.months))
         is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, frequency.months))
     }
 
-    val save: () -> Unit = {
+    /** Checks what was typed before sending it. */
+    fun submit(send: suspend (EntryInput, CalendarDate) -> Unit) {
         val money = Money.parse(amount)
         val day = CalendarDate.parseTyped(date)
         val account = accountId
@@ -178,11 +185,13 @@ fun EntryForm(
                     paidInstallments = if (isSplit) paidInstallments.toIntOrNull() ?: 0 else 0,
                     statementMonth = chosenStatement?.iso.takeIf { onCard && !isRule },
                 )
-                send(input, day.month)
+                send(input, day)
                 onDone()
             }
         }
     }
+
+    val save = { submit(::send) }
 
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Title(
@@ -197,10 +206,18 @@ fun EntryForm(
         TextButton(onClick = onDone) { Text("Cancelar") }
     }
     Text("Espaço: $spaceName", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (mode is FormMode.ConfirmPending) Text("Ajuste o que mudou neste mês. A recorrência continua como está.")
+    if (mode is FormMode.ConfirmPending) {
+        Text(
+            when {
+                mode.pending.repeats -> "Ajuste o que mudou neste mês. A recorrência continua como está."
+                kind == EntryKind.EXPENSE -> "Confirme quando pagar. Até lá, não conta como gasto."
+                else -> "Confirme quando receber. Até lá, não conta como receita."
+            },
+        )
+    }
     if (mode is FormMode.EditRule) Text("A mudança vale para o que ainda não foi confirmado.")
 
-    // The kind of a pending entry comes from its rule.
+    // The kind of a pending entry was already chosen.
     if (mode !is FormMode.ConfirmPending) {
         val types = if (mode is FormMode.NewEntry) EntryType.entries else EntryType.entries - EntryType.TRANSFER
         Choices(types, if (kind == EntryKind.EXPENSE) EntryType.EXPENSE else EntryType.INCOME, { it.label }) {
@@ -250,6 +267,17 @@ fun EntryForm(
         )
     }
     val purchaseDate = CalendarDate.parseTyped(date)
+    if (mode is FormMode.NewEntry && purchaseDate != null && (waits(purchaseDate) || (!onCard && frequency.months > 0))) {
+        val isExpense = kind == EntryKind.EXPENSE
+        Text(
+            when {
+                !waits(purchaseDate) -> "Este já conta como ${if (isExpense) "pago" else "recebido"}. Os próximos ficam em Previstos até você confirmar."
+                isExpense -> "Fica em Contas a pagar e em Previstos até você confirmar que pagou."
+                else -> "Fica em Previstos até você confirmar que recebeu."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     if (cycle != null && !isRule && purchaseDate != null) {
         val expected = cycle.statementFor(purchaseDate)
         val selected = chosenStatement ?: expected
@@ -261,18 +289,32 @@ fun EntryForm(
             chosenStatement = it.takeIf { month -> month != expected }
         }
     }
-    SubmitButton(if (mode is FormMode.ConfirmPending) "Confirmar" else "Salvar", runner, onClick = save)
+    val submitText = when {
+        mode !is FormMode.ConfirmPending -> "Salvar"
+        mode.pending.onCard -> "Confirmar"
+        kind == EntryKind.EXPENSE -> "Paguei"
+        else -> "Recebi"
+    }
+    SubmitButton(submitText, runner, onClick = save)
 
     when (mode) {
-        is FormMode.EditEntry -> DeleteActions(api, spaceId, mode.entry, runner, onUndoable)
-        is FormMode.ConfirmPending -> Column {
+        is FormMode.EditEntry -> DeleteActions(api, spaceId, mode.entry, platform.today(), runner, onUndoable)
+        is FormMode.ConfirmPending -> if (!mode.pending.repeats) Column {
+            TextButton(enabled = !runner.running, onClick = { submit { input, _ -> api.saveBill(spaceId, mode.pending.id, input) } }) {
+                Text("Salvar sem confirmar")
+            }
+            SecondaryAction("Apagar", runner) {
+                api.deleteBill(spaceId, mode.pending.id)
+                onUndoable("Conta apagada") { api.saveBill(spaceId, mode.pending.id, mode.pending.entry) }
+            }
+        } else Column {
             SecondaryAction("Pular este mês", runner) {
-                api.skipRecurring(spaceId, mode.pending.ruleId, mode.month)
-                onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.ruleId, mode.month) }
+                api.skipRecurring(spaceId, mode.pending.id, mode.month)
+                onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.id, mode.month) }
             }
             SecondaryAction("Parar de repetir", runner) {
-                val rule = api.recurringRules(spaceId).find { it.id == mode.pending.ruleId }
-                api.endRecurring(spaceId, mode.pending.ruleId, mode.month)
+                val rule = api.recurringRules(spaceId).find { it.id == mode.pending.id }
+                api.endRecurring(spaceId, mode.pending.id, mode.month)
                 onUndoable("Recorrência encerrada") { rule?.let { api.restoreRecurring(spaceId, it) } }
             }
         }
@@ -299,6 +341,7 @@ private fun DeleteActions(
     api: Api,
     spaceId: String,
     entry: Entry,
+    today: CalendarDate,
     runner: ActionRunner,
     onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
 ) {
@@ -308,6 +351,12 @@ private fun DeleteActions(
         SecondaryAction("Apagar lançamento", runner) {
             api.deleteEntry(spaceId, entry.id)
             onUndoable("Lançamento apagado") { api.saveEntry(spaceId, entry.id, entry.toInput()) }
+        }
+        // Only what is ahead can still be unpaid. The rest was really spent.
+        val isAhead = CalendarDate.parse(entry.date)?.let { it > today } == true
+        if (isAhead && !entry.onCard) SecondaryAction(entry.notYetText, runner) {
+            api.saveBill(spaceId, entry.id, entry.toInput())
+            onUndoable("Voltou para Previstos") { api.confirmBill(spaceId, entry.id, entry.toInput()) }
         }
         return
     }
@@ -333,15 +382,15 @@ private fun DeleteActions(
             }
         }
         // On a card there is nothing to confirm, so it would not have where to go back to.
-        if (!entry.onCard) SecondaryAction(
-            if (entry.kind == EntryKind.EXPENSE) "Ainda não paguei, voltar para Previstos" else "Ainda não recebi, voltar para Previstos",
-            runner,
-        ) {
+        if (!entry.onCard) SecondaryAction(entry.notYetText, runner) {
             api.deleteEntry(spaceId, entry.id)
             onUndoable("Voltou para Previstos") { restore() }
         }
     }
 }
+
+private val Entry.notYetText: String
+    get() = if (kind == EntryKind.EXPENSE) "Ainda não paguei, voltar para Previstos" else "Ainda não recebi, voltar para Previstos"
 
 private suspend fun Api.restoreRecurring(spaceId: String, rule: RecurringRule) =
     saveRecurring(spaceId, rule.id, RecurringInput(rule.entry, rule.intervalMonths))

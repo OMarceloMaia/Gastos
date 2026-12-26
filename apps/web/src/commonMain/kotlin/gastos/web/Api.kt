@@ -167,6 +167,13 @@ class Api(private val baseUrl: String) {
     suspend fun unskipRecurring(spaceId: String, ruleId: String, month: Month) =
         delete("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/skip")
 
+    /** Also turns an entry with the same id back into a bill. */
+    suspend fun saveBill(spaceId: String, id: String, bill: EntryInput) = putJson("/api/ledger/$spaceId/bills/$id", bill)
+
+    suspend fun deleteBill(spaceId: String, id: String) = delete("/api/ledger/$spaceId/bills/$id")
+
+    suspend fun confirmBill(spaceId: String, id: String, entry: EntryInput) = putJson("/api/ledger/$spaceId/bills/$id/confirm", entry)
+
     suspend fun saveAccount(spaceId: String, id: String, account: AccountInput) =
         putJson("/api/ledger/$spaceId/accounts/$id", account)
 

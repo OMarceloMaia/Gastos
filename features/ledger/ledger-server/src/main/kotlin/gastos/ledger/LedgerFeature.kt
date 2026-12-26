@@ -161,6 +161,23 @@ object LedgerFeature : ServerFeature {
         ),
         // The last month whose purchases were already put on the card. Only matters for rules on a card.
         Migration(6, "ALTER TABLE recurring_rule ADD COLUMN posted_until TEXT"),
+        Migration(
+            7,
+            """
+            CREATE TABLE bill (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('EXPENSE', 'INCOME')),
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                description TEXT NOT NULL,
+                due_on TEXT NOT NULL,
+                account_id TEXT NOT NULL REFERENCES account(id),
+                category_id TEXT NOT NULL REFERENCES category(id),
+                created_by TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX bill_by_month ON bill (space_id, due_on)",
+        ),
     )
 
     override val backup = LedgerBackup
@@ -168,6 +185,7 @@ object LedgerFeature : ServerFeature {
     override fun Route.routes(context: ServerContext) {
         val service = LedgerService(context.database)
         val recurring = RecurringService(context.database)
+        val bills = BillService(context.database)
         val balances = BalanceService(context.database)
         val cards = CardService(context.database)
         val overview = OverviewService(context.database)
@@ -289,6 +307,23 @@ object LedgerFeature : ServerFeature {
             }
             delete("/recurring/{id}/{month}/skip") {
                 recurring.unskip(call.space(), call.itemId(), monthOf(call.parameters["month"]))
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            put("/bills/{id}") {
+                val user = call.requireUser(context)
+                val space = call.requireSpace(context, user)
+                bills.save(space, user.id, call.itemId(), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            delete("/bills/{id}") {
+                bills.delete(call.space(), call.itemId())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/bills/{id}/confirm") {
+                val user = call.requireUser(context)
+                val space = call.requireSpace(context, user)
+                bills.confirm(space, user.id, call.itemId(), call.receive())
                 call.respond(HttpStatusCode.NoContent)
             }
 

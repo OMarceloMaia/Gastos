@@ -191,11 +191,16 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 
     fun confirmAsPlanned(pending: PendingEntry, shown: Loaded) {
         val due = pending.dueMonth ?: return
-        val id = confirmationIds.getOrPut("${pending.ruleId}/${due.iso}") { newId() }
+        val id = confirmationIds.getOrPut("${pending.id}/${due.iso}") { newId() }
         runner.run {
             try {
-                api.confirmRecurring(shown.spaceId, pending.ruleId, due, ConfirmInput(id, pending.entry))
-                offerUndo("Lançamento confirmado") { api.deleteEntry(shown.spaceId, id) }
+                if (pending.repeats) {
+                    api.confirmRecurring(shown.spaceId, pending.id, due, ConfirmInput(id, pending.entry))
+                    offerUndo("Lançamento confirmado") { api.deleteEntry(shown.spaceId, id) }
+                } else {
+                    api.confirmBill(shown.spaceId, pending.id, pending.entry)
+                    offerUndo("Lançamento confirmado") { api.saveBill(shown.spaceId, pending.id, pending.entry) }
+                }
             } finally {
                 // Also after an error, because someone else may have confirmed it first.
                 refresh++

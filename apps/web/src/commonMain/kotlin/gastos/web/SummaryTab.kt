@@ -92,7 +92,7 @@ private fun Figures(summary: SummaryView, budget: BudgetStatus, isWide: Boolean)
             add(budget.perDayCents?.let { "Livre por dia" to it } ?: ((if (budget.leftCents < 0) "Passou" else "Sobrou") to abs(budget.leftCents)))
         }
         if (isWide || !budget.exists) add("Receitas" to summary.incomeCents)
-        add("Ainda vai sair" to summary.pendingExpenseCents)
+        add("Contas a pagar" to summary.pendingExpenseCents)
         add("Saldo previsto" to expected)
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
@@ -248,7 +248,7 @@ private fun FlowSection(summary: SummaryView) {
     val flows = buildList {
         named.forEach { add(Flow(it.name, it.amountCents)) }
         if (rest > 0) add(Flow("Outras", rest))
-        if (summary.pendingExpenseCents > 0) add(Flow("Ainda vai sair", summary.pendingExpenseCents))
+        if (summary.pendingExpenseCents > 0) add(Flow("Contas a pagar", summary.pendingExpenseCents))
         if (income > out) add(Flow("Sobra", income - out, isMain = true))
     }
     Section(

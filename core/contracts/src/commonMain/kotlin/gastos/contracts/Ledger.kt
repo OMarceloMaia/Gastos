@@ -164,10 +164,14 @@ data class RecurringRule(
     val onCard: Boolean,
 )
 
-/** A recurring entry that is due in the month and was neither confirmed nor skipped. The date is the due date. */
+/**
+ * What should happen on a date and nobody confirmed yet. The [id] is the one of a recurring rule when it [repeats],
+ * and otherwise the one of a bill.
+ */
 @Serializable
 data class PendingEntry(
-    val ruleId: String,
+    val id: String,
+    val repeats: Boolean,
     val entry: EntryInput,
     val accountName: String,
     val categoryName: String,

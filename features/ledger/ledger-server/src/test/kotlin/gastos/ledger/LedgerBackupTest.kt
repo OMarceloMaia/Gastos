@@ -67,6 +67,7 @@ class LedgerBackupTest {
         recurring.skip(space, internet, december)
         recurring.endRule(space, internet, Month(2027, 2))
         recurring.postOnCards(space, "ana", december)
+        BillService(database).save(space, "bia", id(), input(4200).copy(date = "2026-12-30"))
         BudgetService(database).saveBudget(space, december, BudgetInput(listOf(CategoryLimit(category, 80000))))
         BudgetService(database).saveBudget(space, Month(2027, 3), BudgetInput(emptyList()))
     }
@@ -132,10 +133,10 @@ class LedgerBackupTest {
         val onCard = database.transaction { c -> c.entries("e.space_id = 'home' AND e.account_id = ?", card) }.single { it.recurrence != null }
         ledger.deleteEntry("home", confirmed.id)
         ledger.deleteEntry("home", onCard.id)
-        suspend fun pending() = database.transaction { c -> c.pendingEntries("home", december).map { it.ruleId } }
+        suspend fun pending() = database.transaction { c -> c.pendingEntries("home", december).map { it.id } }
         val before = pending()
         restore(export())
-        assertEquals(listOf(confirmed.recurrence?.ruleId), before)
+        assertTrue(before.size == 2 && confirmed.recurrence?.ruleId in before)
         assertEquals(before.sortedNames(), pending().sortedNames())
         // On the card nothing comes back by itself.
         RecurringService(database).postOnCards("home", "ana", december)
@@ -143,10 +144,20 @@ class LedgerBackupTest {
     }
 
     @Test
+    fun opensAFileFromBeforeTheBills() = runBlocking {
+        fill()
+        val old = export().toString().replace(Regex(",\"bills\":\\[[^]]*]"), "").replace("\"version\":2", "\"version\":1")
+        assertTrue("bills" !in old)
+        restore(Json.parseToJsonElement(old))
+        assertEquals(5, database.transaction { c -> c.entries("e.space_id = 'home'") }.size)
+        assertTrue(rows(database, "home").getValue("bill").isEmpty())
+    }
+
+    @Test
     fun listsWhatIsInside() = runBlocking {
         fill()
         assertEquals(
-            listOf("5 lançamentos", "1 transferência", "2 recorrentes", "2 contas", "1 cartão", "12 categorias"),
+            listOf("5 lançamentos", "1 transferência", "1 conta avulsa a confirmar", "2 recorrentes", "2 contas", "1 cartão", "12 categorias"),
             LedgerBackup.describe(export()),
         )
         assertTrue(LedgerBackup.describe(export("empty")).isEmpty())
@@ -172,7 +183,7 @@ class LedgerBackupTest {
             assertEquals(400, assertFailsWith<ApiFailure>(text.take(80)) { LedgerBackup.describe(data) }.status)
             assertEquals(400, assertFailsWith<ApiFailure> { restore(data) }.status)
         }
-        val newer = Json.parseToJsonElement(good.replace("\"version\":1", "\"version\":2"))
+        val newer = Json.parseToJsonElement(good.replace("\"version\":2", "\"version\":3"))
         assertTrue("versão mais nova" in assertFailsWith<ApiFailure> { LedgerBackup.describe(newer) }.message)
         assertEquals(before, rows(database, "home"))
     }

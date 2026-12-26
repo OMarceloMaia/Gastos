@@ -148,7 +148,7 @@ private fun TimelineSection(
         val rows = (forecast.pending.map { it.entry.date to it } + forecast.statements.map { it.dueDate to it }).sortedBy { it.first }
         Column(Modifier.fillMaxWidth()) {
             rows.forEachIndexed { index, (_, item) ->
-                key(if (item is PendingEntry) item.ruleId + item.entry.date else item) {
+                key(if (item is PendingEntry) item.id + item.entry.date else item) {
                     AnimatedVisibility(item !in closing, exit = shrinkVertically(tween(400, delayMillis = 120)) + fadeOut(tween(250))) {
                         Column(Modifier.risingItem(shown, index, rows.size)) {
                             when (item) {

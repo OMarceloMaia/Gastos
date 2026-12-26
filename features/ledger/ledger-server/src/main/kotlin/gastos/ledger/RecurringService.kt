@@ -129,7 +129,7 @@ class RecurringService(private val database: Database) {
 
     suspend fun skip(spaceId: String, ruleId: String, month: Month) = database.transaction { c ->
         c.requireDue(spaceId, ruleId, month)
-        if (c.pendingEntries(spaceId, month).none { it.ruleId == ruleId }) {
+        if (c.pendingEntries(spaceId, month).none { it.id == ruleId }) {
             throw ApiFailure(409, "Este lançamento não está mais pendente")
         }
         c.setOccurrence(ruleId, month, null)
@@ -167,11 +167,15 @@ internal fun Connection.endRule(spaceId: String, id: String, from: Month): Int =
     from.previous().iso, id, spaceId,
 )
 
+/** What is due in the month and was not confirmed yet: the bills, and the rules that were not skipped. */
+internal fun Connection.pendingEntries(spaceId: String, month: Month): List<PendingEntry> =
+    (pendingRules(spaceId, month) + bills(spaceId, month)).sortedBy { it.entry.date }
+
 /**
- * What is due in the month and was neither confirmed nor skipped. Deleting a confirmed entry makes it pending again,
- * except on a card. There, only the months that were not recorded yet are expected.
+ * Deleting a confirmed entry makes it pending again, except on a card. There, only the months that were not recorded
+ * yet are expected.
  */
-internal fun Connection.pendingEntries(spaceId: String, month: Month): List<PendingEntry> = rules(
+private fun Connection.pendingRules(spaceId: String, month: Month): List<PendingEntry> = rules(
     """
     r.space_id = ? AND (r.last_month IS NULL OR r.last_month >= ?) AND NOT EXISTS (
         SELECT 1 FROM recurring_occurrence o LEFT JOIN entry e ON e.id = o.entry_id
@@ -181,8 +185,8 @@ internal fun Connection.pendingEntries(spaceId: String, month: Month): List<Pend
     spaceId, month.iso, month.iso, month.iso,
 ).filter { it.isDueIn(month) }.map { rule ->
     val due = month.day(rule.firstDue().day)
-    PendingEntry(rule.id, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName, rule.onCard)
-}.sortedBy { it.entry.date }
+    PendingEntry(rule.id, repeats = true, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName, rule.onCard)
+}
 
 private fun RecurringRule.firstDue(): CalendarDate = checkNotNull(CalendarDate.parse(entry.date))
 
