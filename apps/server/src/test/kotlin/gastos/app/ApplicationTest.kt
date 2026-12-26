@@ -12,11 +12,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 
 class ApplicationTest {
@@ -146,4 +148,80 @@ class ApplicationTest {
         assertEquals("page", client.get("/").bodyAsText())
         database.close()
     }
+
+    @Test
+    fun aBackupMovesEverythingToANewServer() {
+        lateinit var file: String
+        onNewServer { session, spaces ->
+            spaces.forEachIndexed { index, space ->
+                val ids = get("/api/ledger/$space/options", session).ids()
+                put(
+                    "/api/ledger/$space/entries/7d444840-9dc0-11d1-b245-5ffdce74fad$index",
+                    """{"kind":"EXPENSE","amountCents":${index + 1}990,"description":"","date":"2026-12-24","accountId":"${ids[0]}","categoryId":"${ids[2]}"}""",
+                    session,
+                )
+            }
+            val response = client.get("/api/backup?today=2026-12-25") { header(HttpHeaders.Cookie, session) }
+            assertEquals("attachment; filename=\"gastos-2026-12-25.json\"", response.headers[HttpHeaders.ContentDisposition])
+            file = response.bodyAsText()
+            assertFalse("password" in file || "pbkdf2" in file)
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/backup?today=2026-12-25").status)
+            assertEquals(HttpStatusCode.Unauthorized, post("/api/backup/restore?spaces=${spaces[0]}", file, null).status)
+        }
+        onNewServer { session, spaces ->
+            val (personal, home) = spaces
+            suspend fun expenses(space: String) = get("/api/ledger/$space/summary?month=2026-12", session).substringAfter("\"expenseCents\":").substringBefore(',')
+            val preview = post("/api/backup/preview", file, session).bodyAsText()
+            assertContains(preview, "\"createdOn\":\"2026-12-25\"")
+            assertContains(preview, "1 lançamento")
+            assertEquals("0", expenses(personal))
+
+            // Only the chosen space changes.
+            assertEquals(HttpStatusCode.NoContent, post("/api/backup/restore?spaces=$personal", file, session).status)
+            assertEquals(listOf("1990", "0"), listOf(expenses(personal), expenses(home)))
+            assertEquals(HttpStatusCode.NoContent, post("/api/backup/restore?spaces=$personal,$home", file, session).status)
+            assertEquals(listOf("1990", "2990"), listOf(expenses(personal), expenses(home)))
+
+            for (path in listOf("restore?spaces=", "restore?spaces=$personal,other")) {
+                assertEquals(HttpStatusCode.BadRequest, post("/api/backup/$path", file, session).status)
+            }
+            for (bad in listOf("", "oi", "[]", "{}", file.dropLast(5), file.replace("\"gastos\"", "\"other\""), file.replace("\"ledger\"", "\"goals\""))) {
+                assertEquals(HttpStatusCode.BadRequest, post("/api/backup/preview", bad, session).status, bad.take(60))
+                assertEquals(HttpStatusCode.BadRequest, post("/api/backup/restore?spaces=$personal", bad, session).status)
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, post("/api/backup/preview", "x".repeat(20 * 1024 * 1024 + 1), session).status)
+            assertEquals("1990", expenses(personal))
+        }
+    }
+
+    /** Runs with one signed in person, and the ids of the personal and the home space. */
+    private fun onNewServer(block: suspend ApplicationTestBuilder.(session: String, spaces: List<String>) -> Unit) = testApplication {
+        val dir = Files.createTempDirectory("gastos")
+        val database = Database.open(dir.resolve("test.db"), features.associate { it.id to it.migrations })
+        application { gastos(database, Config("test", "abc", secureCookie = false), features, dir.toFile()) }
+        val setup = post("/api/identity/setup", """{"code":"abc","username":"ana","name":"Ana","password":"a-long-password"}""", null)
+        val session = assertNotNull(setup.headers[HttpHeaders.SetCookie]).substringBefore(';')
+        block(session, get("/api/spaces", session).ids())
+        database.close()
+    }
+
+    private suspend fun ApplicationTestBuilder.get(path: String, session: String) =
+        client.get(path) { header(HttpHeaders.Cookie, session) }.bodyAsText()
+
+    private suspend fun ApplicationTestBuilder.post(path: String, body: String, session: String?) = client.post(path) {
+        session?.let { header(HttpHeaders.Cookie, it) }
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private suspend fun ApplicationTestBuilder.put(path: String, body: String, session: String) = assertEquals(
+        HttpStatusCode.NoContent,
+        client.put(path) {
+            header(HttpHeaders.Cookie, session)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.status,
+    )
+
+    private fun String.ids() = Regex("\"id\":\"([^\"]+)\"").findAll(this).map { it.groupValues[1] }.toList()
 }

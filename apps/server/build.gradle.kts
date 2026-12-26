@@ -13,6 +13,7 @@ dependencies {
     implementation(project(":features:identity:identity-server"))
     implementation(project(":features:spaces:spaces-server"))
     implementation(project(":features:ledger:ledger-server"))
+    implementation(project(":features:backup:backup-server"))
 
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)

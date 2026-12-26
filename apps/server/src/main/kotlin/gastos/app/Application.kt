@@ -1,5 +1,6 @@
 package gastos.app
 
+import gastos.backup.BackupFeature
 import gastos.contracts.ApiError
 import gastos.contracts.SystemStatus
 import gastos.identity.IdentityFeature
@@ -34,6 +35,7 @@ val features: List<ServerFeature> = listOf(
     IdentityFeature,
     SpacesFeature,
     LedgerFeature,
+    BackupFeature,
 )
 
 fun Application.gastos(database: Database, config: Config, features: List<ServerFeature>, webDir: File) {
@@ -49,7 +51,11 @@ fun Application.gastos(database: Database, config: Config, features: List<Server
     }
 
     val identity = IdentityService(database, config.setupCode)
-    val context = ServerContext(database, config, IdentityFeature.authenticator(identity), SpacesService(database))
+    val context = ServerContext(
+        database, config, IdentityFeature.authenticator(identity), SpacesService(database),
+        household = { identity.householdUsers() },
+        backups = features.mapNotNull { feature -> feature.backup?.let { feature.id to it } }.toMap(),
+    )
 
     routing {
         route("/api") {

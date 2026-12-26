@@ -3,6 +3,7 @@ package gastos.web
 import gastos.contracts.AccountBalance
 import gastos.contracts.AccountInput
 import gastos.contracts.ApiError
+import gastos.contracts.BackupPreview
 import gastos.contracts.BalanceInput
 import gastos.contracts.BudgetInput
 import gastos.contracts.BudgetView
@@ -40,8 +41,10 @@ import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
@@ -161,6 +164,22 @@ class Api(private val baseUrl: String) {
         putJson("/api/ledger/$spaceId/categories/$id", category)
 
     suspend fun archiveCategory(spaceId: String, id: String) = delete("/api/ledger/$spaceId/categories/$id")
+
+    /** The whole file, as it would be downloaded. */
+    suspend fun backup(today: CalendarDate): String = http.get("$baseUrl${backupPath(today)}").orThrow().bodyAsText()
+
+    fun backupPath(today: CalendarDate): String = "/api/backup?today=${today.iso}"
+
+    suspend fun previewBackup(file: String): BackupPreview = postFile("/api/backup/preview", file).body()
+
+    /** Replaces the spaces with what the file has for them. */
+    suspend fun restoreBackup(file: String, spaceIds: Collection<String>) {
+        postFile("/api/backup/restore?spaces=${spaceIds.joinToString(",")}", file)
+    }
+
+    private suspend fun postFile(path: String, file: String): HttpResponse = http.post("$baseUrl$path") {
+        setBody(TextContent(file, ContentType.Application.Json))
+    }.orThrow()
 
     private suspend inline fun <reified T> postJson(path: String, body: T): HttpResponse = http.post("$baseUrl$path") {
         contentType(ContentType.Application.Json)

@@ -7,12 +7,13 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 
 - **Phase 0, foundation:** running on Umbrel since version 0.1.0.
 - **Phase 1, everyday use:** entries, accounts, categories, monthly summary, CSV export and invitations (0.2.0).
-  The Android app is on hold. Automatic backups are still missing.
+  The Android app is on hold.
 - **Recurring entries:** rent, bills and subscriptions show up as pending every month or year until confirmed (0.3.0).
 - **Balances and transfers:** each account shows how much it has, and money can move between accounts (0.4.0).
 - **Credit cards:** installments, statements and payments (0.5.0).
 - **New month (0.6.0):** Summary, Forecast and Entries tabs with animated charts, search and filters, a quick entry,
   monthly limits by category and a view of the next twelve months.
+- **Backup (0.7.0):** everything goes to a file and comes back from it, in Settings. There are no automatic backups yet.
 
 ## Running locally (Windows)
 
@@ -55,11 +56,14 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - Deleting an entry that confirmed a recurring rule can put the month back as pending, close the month or end the rule.
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.
+- A backup file holds the spaces that its owner can see, without logins or passwords. A restore replaces whole spaces in a
+  single transaction, after checking the entire file. Old files must always open: a new field needs a default value.
 
 ## Adding a feature
 
 1. Create `features/<name>/<name>-server` and include the module in `settings.gradle.kts`.
-2. Implement `ServerFeature`, with `id`, `migrations` and `routes`.
+2. Implement `ServerFeature`, with `id`, `migrations` and `routes`. If it keeps data inside a space, also implement `backup`,
+   and the backup file will include it.
 3. Add it to the `features` list in `apps/server/.../Application.kt`.
 
 ## Server configuration

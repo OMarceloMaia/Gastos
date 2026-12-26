@@ -6,6 +6,7 @@ build/
 local.properties
 *.iml
 *.db
+gastos-*.json
 *.db-shm
 *.db-wal
 .DS_Store

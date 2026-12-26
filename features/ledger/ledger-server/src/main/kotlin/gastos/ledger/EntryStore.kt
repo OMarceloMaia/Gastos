@@ -1,5 +1,6 @@
 package gastos.ledger
 
+import gastos.contracts.CardDays
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
@@ -49,6 +50,14 @@ internal fun requireValidMonth(month: String) {
 
 internal fun validDescription(description: String): String =
     description.trim().takeIf { it.length <= 120 } ?: throw ApiFailure(400, "A descrição pode ter até 120 caracteres")
+
+internal fun validName(name: String): String =
+    name.trim().takeIf { it.length in 1..40 } ?: throw ApiFailure(400, "Use um nome de até 40 caracteres")
+
+internal fun requireValidDays(days: CardDays) {
+    if (days.closingDay !in 1..31 || days.dueDay !in 1..31) throw ApiFailure(400, "Use dias de 1 a 31")
+    if (days.closingDay == days.dueDay) throw ApiFailure(400, "Fechamento e vencimento precisam ser em dias diferentes")
+}
 
 internal fun Connection.requireOwnAccount(spaceId: String, accountId: String) {
     if (query("SELECT 1 FROM account WHERE id = ? AND space_id = ?", accountId, spaceId) { true }.isEmpty()) {
@@ -106,7 +115,11 @@ internal fun Connection.putEntry(spaceId: String, userId: String, id: String, in
     }
 
     execute("DELETE FROM entry_installment WHERE entry_id = ?", id)
-    if (firstStatement == null) return
+    if (firstStatement != null) addInstallments(id, input, firstStatement)
+}
+
+/** Puts each installment that is not paid yet on its statement. */
+internal fun Connection.addInstallments(id: String, input: EntryInput, firstStatement: Month) {
     Money(input.amountCents).split(input.installments).forEachIndexed { index, amount ->
         if (index < input.paidInstallments) return@forEachIndexed
         execute(

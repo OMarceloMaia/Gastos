@@ -110,6 +110,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
     var outlookMonth by remember { mutableStateOf(0) }
     var isEntering by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(EntriesFilter()) }
+    var restoreUndo by remember { mutableStateOf<RestoreUndo?>(null) }
     var found by remember { mutableStateOf<List<Entry>?>(null) }
     val scrolls = remember { MonthTab.entries.associateWith { ScrollState(0) } }
     var page by remember { mutableStateOf<Page>(Page.MonthPage) }
@@ -461,7 +462,13 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     Page.SettingsPage -> if (current != null) {
                         PageColumn {
                             SettingsPage(
-                                api, platform, user, space?.name.orEmpty(), current.spaceId, current.options,
+                                api, platform, user, space?.name.orEmpty(), current.spaceId, current.options, restoreUndo,
+                                onRestored = {
+                                    restoreUndo = it
+                                    // It may point to accounts and categories that are gone.
+                                    filter = EntriesFilter()
+                                    refresh++
+                                },
                                 onChanged = { refresh++ },
                                 onBack = { goTo(Page.MonthPage) },
                                 onLoggedOut = onLoggedOut,

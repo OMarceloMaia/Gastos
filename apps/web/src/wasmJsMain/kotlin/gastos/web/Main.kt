@@ -26,6 +26,26 @@ private fun prefersReducedMotion(): Boolean = js("window.matchMedia('(prefers-re
 
 private fun navigateTo(url: String): Unit = js("window.location.assign(url)")
 
+/** The limit is the same as on the server. */
+private fun pickTextFile(onText: (name: String, text: String) -> Unit, onFailure: (name: String) -> Unit): Unit = js(
+    """{
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json,application/json';
+        input.style.display = 'none';
+        input.onchange = () => {
+            const file = input.files[0];
+            input.remove();
+            if (!file) return;
+            if (file.size > 20 * 1024 * 1024) { onFailure(file.name); return; }
+            file.text().then(text => onText(file.name, text), () => onFailure(file.name));
+        };
+        input.oncancel = () => input.remove();
+        document.body.appendChild(input);
+        input.click();
+    }""",
+)
+
 private suspend fun loadFont(api: Api): FontFamily = try {
     FontFamily(
         listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold).map { weight ->
@@ -45,6 +65,9 @@ fun main() {
     val platform = Platform(
         today = { dateOf(currentYear(), currentMonth(), currentDay()) },
         download = { path -> navigateTo(origin + path) },
+        pickFile = { onPicked ->
+            pickTextFile({ name, text -> onPicked(PickedFile(name, text)) }, { name -> onPicked(PickedFile(name, null)) })
+        },
         reducesMotion = prefersReducedMotion(),
     )
     ComposeViewport("app") {

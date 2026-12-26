@@ -33,6 +33,8 @@ fun SettingsPage(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
+    restoreUndo: RestoreUndo?,
+    onRestored: (RestoreUndo?) -> Unit,
     onChanged: () -> Unit,
     onBack: () -> Unit,
     onLoggedOut: () -> Unit,
@@ -85,8 +87,14 @@ fun SettingsPage(
         Text("Vale por ${current.validDays} dias e para uma pessoa. Na tela de entrada, ela escolhe Tenho um convite.")
     }
 
-    Section("Seus dados")
+    Section("Backup")
+    BackupSettings(api, platform, rememberActionRunner(onLoggedOut), restoreUndo, onRestored)
+
+    Section("Planilha")
+    Text("Só os lançamentos e as transferências do espaço $spaceName, para abrir no Excel.")
     OutlinedButton(onClick = { platform.download("/api/ledger/$spaceId/export.csv") }) { Text("Exportar $spaceName em CSV") }
+
+    HorizontalDivider(Modifier.padding(top = 12.dp))
     TextButton(
         enabled = !runner.running,
         onClick = {

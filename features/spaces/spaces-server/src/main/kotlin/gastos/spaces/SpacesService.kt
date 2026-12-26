@@ -12,7 +12,7 @@ import java.util.UUID
 class SpacesService(private val database: Database) : SpaceAccess {
 
     /** Everyone gets one personal space, and all accounts of this server share a single home space. */
-    suspend fun spacesOf(userId: String): List<Space> = database.transaction { c ->
+    override suspend fun spacesOf(userId: String): List<Space> = database.transaction { c ->
         if (c.spaces(userId).none { it.kind == SpaceKind.PERSONAL }) {
             c.addMember(c.createSpace(SpaceKind.PERSONAL, "Pessoal"), userId)
         }

@@ -163,6 +163,8 @@ object LedgerFeature : ServerFeature {
         Migration(6, "ALTER TABLE recurring_rule ADD COLUMN posted_until TEXT"),
     )
 
+    override val backup = LedgerBackup
+
     override fun Route.routes(context: ServerContext) {
         val service = LedgerService(context.database)
         val recurring = RecurringService(context.database)

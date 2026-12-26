@@ -1,8 +1,12 @@
 package gastos.server
 
+import gastos.contracts.HouseholdUser
+import gastos.contracts.Space
 import gastos.contracts.User
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.Route
+import kotlinx.serialization.json.JsonElement
+import java.sql.Connection
 
 /**
  * What a feature must provide to be part of the server.
@@ -12,8 +16,25 @@ interface ServerFeature {
     val id: String
     val migrations: List<Migration>
 
+    /** Null when the feature keeps nothing inside a space. */
+    val backup: SpaceBackup? get() = null
+
     /** Routes are mounted under /api/{id}. */
     fun Route.routes(context: ServerContext)
+}
+
+/** How the data that a feature keeps inside a space goes to a backup file and comes back. */
+interface SpaceBackup {
+    fun export(connection: Connection, spaceId: String): JsonElement
+
+    /** Checks everything and lists what is in there, in Portuguese. Throws an [ApiFailure] when it cannot be restored. */
+    fun describe(data: JsonElement): List<String>
+
+    /**
+     * Replaces everything that the feature keeps in the space, inside the caller's transaction. The file may come from
+     * another server, so [userId] finds who a user of the file is on this one.
+     */
+    fun restore(connection: Connection, spaceId: String, data: JsonElement, userId: (String) -> String)
 }
 
 class ServerContext(
@@ -21,6 +42,9 @@ class ServerContext(
     val config: Config,
     val authenticator: Authenticator,
     val spaceAccess: SpaceAccess,
+    val household: Household,
+    /** By feature id. */
+    val backups: Map<String, SpaceBackup>,
 )
 
 /** Finds who is making a request. Provided by the identity feature. */
@@ -28,9 +52,16 @@ fun interface Authenticator {
     suspend fun authenticate(call: ApplicationCall): User?
 }
 
-/** Tells whether a user may see and change a space. Provided by the spaces feature. */
-fun interface SpaceAccess {
+/** Tells which spaces a user may see and change. Provided by the spaces feature. */
+interface SpaceAccess {
     suspend fun canAccess(userId: String, spaceId: String): Boolean
+
+    suspend fun spacesOf(userId: String): List<Space>
+}
+
+/** Everyone who has an account here. Provided by the identity feature. */
+fun interface Household {
+    suspend fun users(): List<HouseholdUser>
 }
 
 /** Stops the request with this status. The message is shown to the user, so it is written in Portuguese. */

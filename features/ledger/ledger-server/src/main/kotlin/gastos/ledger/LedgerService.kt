@@ -2,7 +2,6 @@ package gastos.ledger
 
 import gastos.contracts.AccountInput
 import gastos.contracts.Category
-import gastos.contracts.CardDays
 import gastos.contracts.CategoryInput
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
@@ -199,14 +198,6 @@ class LedgerService(private val database: Database) {
         }
         if (names.any { it.equals(name, ignoreCase = true) }) throw ApiFailure(409, "Já existe um item com este nome")
     }
-
-    private fun requireValidDays(days: CardDays) {
-        if (days.closingDay !in 1..31 || days.dueDay !in 1..31) throw ApiFailure(400, "Use dias de 1 a 31")
-        if (days.closingDay == days.dueDay) throw ApiFailure(400, "Fechamento e vencimento precisam ser em dias diferentes")
-    }
-
-    private fun validName(name: String): String =
-        name.trim().takeIf { it.length in 1..40 } ?: throw ApiFailure(400, "Use um nome de até 40 caracteres")
 
     private fun newId() = UUID.randomUUID().toString()
 

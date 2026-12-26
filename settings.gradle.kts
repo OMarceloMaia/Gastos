@@ -22,6 +22,7 @@ include(
     ":features:identity:identity-server",
     ":features:spaces:spaces-server",
     ":features:ledger:ledger-server",
+    ":features:backup:backup-server",
     ":apps:server",
     ":apps:web",
 )
