@@ -118,6 +118,7 @@ class LedgerService(private val database: Database) {
             ),
             statements = c.cards(spaceId).map { (card, _) -> c.statementView(spaceId, card, month) }
                 .filter { it.items.isNotEmpty() || it.expected.isNotEmpty() || it.payments.isNotEmpty() },
+            pending = c.pendingEntries(spaceId, month).filterNot { it.onCard },
         )
     }
 

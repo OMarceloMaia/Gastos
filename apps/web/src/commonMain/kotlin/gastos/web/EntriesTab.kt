@@ -40,6 +40,7 @@ import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
 import gastos.contracts.MonthView
 import gastos.contracts.PendingEntry
+import gastos.contracts.SearchView
 import gastos.contracts.StatementItem
 import gastos.contracts.StatementSummary
 import gastos.contracts.StatementView
@@ -59,6 +60,8 @@ data class EntriesFilter(
     fun accepts(entry: Entry): Boolean = accepts(entry.categoryId, entry.accountId)
 
     fun accepts(line: StatementLine): Boolean = accepts(line.categoryId, line.accountId)
+
+    fun accepts(pending: PendingEntry): Boolean = accepts(pending.entry.categoryId, pending.entry.accountId)
 
     private fun accepts(category: String, account: String): Boolean =
         (categoryId == null || category == categoryId) && (accountId == null || account == accountId)
@@ -116,6 +119,9 @@ fun EntriesPanel(
     val spending = (outside + onCards).groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }.filterValues { it > 0 }
     val selected = filter.day
     val top = spending.maxByOrNull { it.value }
+    val toPay = view.pending.filter {
+        it.entry.kind == EntryKind.EXPENSE && filter.accepts(it) && (selected == null || it.entry.date == month.day(selected).iso)
+    }.sumOf { it.entry.amountCents }
     TwoColumns(
         isWide,
         first = {
@@ -140,6 +146,11 @@ fun EntriesPanel(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+                // With a day selected, the large number already is the spending.
+                if (selected == null) Figure("Gastos no mês", spending.values.sum(), Modifier.weight(1f))
+                Figure("Contas a pagar", toPay, Modifier.weight(1f))
+            }
         },
         second = { SpendingCalendar(spending, month, today, selected) { onFilter(filter.copy(day = it)) } },
     )
@@ -150,7 +161,7 @@ fun EntriesPanel(
 fun EntriesBody(
     view: MonthView,
     /** Null while the answer has not arrived. */
-    found: List<Entry>?,
+    found: SearchView?,
     options: LedgerOptions,
     /** Names by user id. Empty when only one person uses the space. */
     names: Map<String, String>,
@@ -161,32 +172,37 @@ fun EntriesBody(
     onFilter: (EntriesFilter) -> Unit,
     onOpen: (Entry) -> Unit,
     onOpenTransfer: (Transfer) -> Unit,
-    onOpenExpected: (PendingEntry) -> Unit,
-    onOpenStatement: (StatementSummary) -> Unit,
+    /** Changes each time the data is loaded, even when it comes back the same. */
+    version: Any,
+    canConfirm: Boolean,
+    forecastActions: ForecastActions,
 ) {
-    val source = if (filter.isSearching) found.orEmpty() else view.entries + view.statements.flatMap { it.items }.map { it.entry }
+    val source = if (filter.isSearching) found?.entries.orEmpty() else view.entries + view.statements.flatMap { it.items }.map { it.entry }
     val lines = if (filter.isSearching) emptyList() else view.statements.flatMap { it.lines }
+    val pending = if (filter.isSearching) found?.pending.orEmpty() else view.pending
     val transfers = view.transfers
     TwoColumns(
         isWide,
         first = {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
                 SearchField(filter.text) { onFilter(filter.copy(text = it)) }
-                Filters(source, lines, transfers.takeUnless { filter.isSearching }.orEmpty(), options, filter, onFilter)
+                Filters(source, lines + pending.map(::StatementLine), transfers.takeUnless { filter.isSearching }.orEmpty(), options, filter, onFilter)
             }
             if (!filter.isSearching && filter.day == null) WeekdaySection(source.filter(filter::accepts))
         },
         second = {
-            val actions = EntryActions(onOpen, onOpenTransfer, onOpenExpected, onOpenStatement)
+            val actions = EntryActions(onOpen, onOpenTransfer, forecastActions.onOpenPending, forecastActions.onOpenStatement)
+            val date = filter.day?.takeUnless { filter.isSearching }?.let { month.day(it).iso }
+            val shownPending = pending.filter { filter.accepts(it) && (date == null || it.entry.date == date) }
+            PendingSections(shownPending, listOf(version, found), today, canConfirm, forecastActions)
             if (filter.isSearching) {
                 val accepted = source.filter(filter::accepts)
                 when {
                     found == null -> Text("Buscando…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    accepted.isEmpty() -> Text("Nada encontrado para \"${filter.text.trim()}\".")
+                    accepted.isEmpty() -> if (shownPending.isEmpty()) Text("Nada encontrado para \"${filter.text.trim()}\".")
                     else -> EntryList(accepted, emptyList(), emptyList(), names, today, actions)
                 }
             } else {
-                val date = filter.day?.let { month.day(it).iso }
                 val shown = view.entries.filter { filter.accepts(it) && (date == null || it.date == date) }
                 val statements = view.statements.filter { date == null || it.summary.dueDate == date }
                     .map { ShownStatement(it.summary, it.lines, it.lines.filter(filter::accepts)) }
@@ -194,13 +210,34 @@ fun EntriesBody(
                     .filter { it.lines.isNotEmpty() || (it.all.isEmpty() && filter.categoryId == null && filter.accountId == null) }
                 val shownTransfers = transfers.filter { filter.accepts(it) && (date == null || it.date == date) }
                 if (shown.isEmpty() && shownTransfers.isEmpty() && statements.isEmpty()) {
-                    Text("Nenhum lançamento aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (shownPending.isEmpty()) Text("Nenhum lançamento aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     EntryList(shown, shownTransfers, statements, names, today, actions)
                 }
             }
         },
     )
+}
+
+/** Not part of the spending yet, so it stays apart from what already happened. */
+@Composable
+private fun PendingSections(
+    pending: List<PendingEntry>,
+    version: Any,
+    today: CalendarDate,
+    canConfirm: Boolean,
+    actions: ForecastActions,
+) {
+    listOf(
+        Triple(EntryKind.EXPENSE, "Contas a pagar", "ainda não conta nos gastos"),
+        Triple(EntryKind.INCOME, "A receber", "ainda não conta nas receitas"),
+    ).forEach { (kind, title, note) ->
+        val items = pending.filter { it.entry.kind == kind }
+        if (items.isEmpty()) return@forEach
+        Section(title, "${Money(items.sumOf { it.entry.amountCents }).format()}, $note") {
+            Timeline(items, emptyList(), version, today, canConfirm, actions)
+        }
+    }
 }
 
 /** Bills that repeat and large purchases in installments would hide the habit of every week. */

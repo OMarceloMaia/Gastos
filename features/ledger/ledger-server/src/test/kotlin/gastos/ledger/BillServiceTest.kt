@@ -53,9 +53,12 @@ class BillServiceTest {
         BalanceService(database).setBalance("home", input().accountId, BalanceInput(100000, today.iso))
         service.save("home", "ana", bill, input())
         assertEquals(listOf<Long?>(0, 8000, 100000, 92000), numbers())
+        // The list of the month shows it apart from the entries, and the search finds it in any month.
         assertTrue(ledger.month("home", december).entries.isEmpty())
-        val pending = overview.forecast("home", today, 30).pending.single()
-        assertEquals(Triple(bill, false, "2026-12-30"), Triple(pending.id, pending.repeats, pending.entry.date))
+        assertEquals(listOf(bill), ledger.month("home", december).pending.map { it.id })
+        assertEquals(listOf(bill), overview.search("home", today, "presente").pending.map { it.id })
+        val expected = overview.forecast("home", today, 30).pending.single()
+        assertEquals(Triple(bill, false, "2026-12-30"), Triple(expected.id, expected.repeats, expected.entry.date))
 
         // Late, it keeps waiting.
         assertEquals(listOf(bill), overview.forecast("home", CalendarDate(december.next(), 15), 30).pending.map { it.id })
@@ -65,6 +68,8 @@ class BillServiceTest {
         service.confirm("home", "ana", bill, real)
         assertEquals(listOf<Long?>(8500, 0, 91500, 91500), numbers())
         assertEquals(listOf(bill), ledger.month("home", december).entries.map { it.id })
+        assertTrue(ledger.month("home", december).pending.isEmpty())
+        assertTrue(overview.search("home", today, "presente").run { entries.size == 1 && pending.isEmpty() })
     }
 
     @Test

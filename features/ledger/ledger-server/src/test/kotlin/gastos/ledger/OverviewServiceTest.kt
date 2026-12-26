@@ -153,11 +153,11 @@ class OverviewServiceTest {
     fun searchIgnoresCaseAndAccents() = runBlocking {
         save(input(2590, description = "Pão de açúcar", date = "2025-03-01"))
         save(input(1000, description = "Cinema"))
-        assertEquals(listOf("Pão de açúcar"), service.search("home", "ACUCAR pao").map { it.description })
-        assertEquals(1, service.search("home", "25,90").size)
-        assertEquals(2, service.search("home", "mercado").size)
-        assertTrue(service.search("home", "  ").isEmpty())
-        assertTrue(service.search("other", "cinema").isEmpty())
+        assertEquals(listOf("Pão de açúcar"), service.search("home", today, "ACUCAR pao").entries.map { it.description })
+        assertEquals(1, service.search("home", today, "25,90").entries.size)
+        assertEquals(2, service.search("home", today, "mercado").entries.size)
+        assertTrue(service.search("home", today, "  ").entries.isEmpty())
+        assertTrue(service.search("other", today, "cinema").entries.isEmpty())
     }
 
     @Test

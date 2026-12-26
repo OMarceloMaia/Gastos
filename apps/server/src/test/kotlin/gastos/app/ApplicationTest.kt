@@ -133,7 +133,7 @@ class ApplicationTest {
             "\"balanceCents\":97500",
         )
         assertContains(
-            client.get("/api/ledger/$space/search?text=p%C3%A3o") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            client.get("/api/ledger/$space/search?today=2026-12-26&text=p%C3%A3o") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
             "\"amountCents\":1990",
         )
 

@@ -302,4 +302,15 @@ data class MonthView(
     /** Between accounts. Payments stay with their statements. */
     val transfers: List<Transfer>,
     val statements: List<StatementView>,
+    /** Due in the month and not confirmed yet, outside the cards. It is not part of the spending. */
+    val pending: List<PendingEntry>,
+)
+
+/** What a search found in every month. */
+@Serializable
+data class SearchView(
+    /** The most recent ones come first. */
+    val entries: List<Entry>,
+    /** Only the next one of each rule. */
+    val pending: List<PendingEntry>,
 )

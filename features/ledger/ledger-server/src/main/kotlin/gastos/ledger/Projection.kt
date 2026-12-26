@@ -4,6 +4,7 @@ import gastos.contracts.EntryKind
 import gastos.contracts.PendingEntry
 import gastos.contracts.StatementSummary
 import gastos.model.CalendarDate
+import gastos.model.Month
 import gastos.server.query
 import java.sql.Connection
 import java.util.SortedMap
@@ -23,9 +24,7 @@ internal class Projection(
 
 internal fun Connection.projection(spaceId: String, today: CalendarDate, end: CalendarDate): Projection {
     val months = generateSequence(today.month + -LATE_MONTHS) { it.next() }.takeWhile { it <= end.month }.toList()
-    val pending = months.flatMap { pendingEntries(spaceId, it) }
-        // A purchase on a card only leaves the accounts through a statement, which already counts it.
-        .filter { !it.onCard && it.entry.date <= end.iso }.sortedBy { it.entry.date }
+    val pending = pendingUntil(spaceId, today, end.month).filter { it.entry.date <= end.iso }
     val statements = months.flatMap { statementsDue(spaceId, it) }
         .filter { it.totalCents > it.paidCents && it.dueDate <= end.iso }.sortedBy { it.dueDate }
 
@@ -45,6 +44,11 @@ internal fun Connection.projection(spaceId: String, today: CalendarDate, end: Ca
     val balance = accounts.sumOf { (id, opening) -> opening + movements(id, today.iso) }
     return Projection(balance.takeIf { accounts.isNotEmpty() }, changes, pending, statements)
 }
+
+/** What nobody confirmed yet, from what is late on. A purchase on a card stays out, because its statement counts it. */
+internal fun Connection.pendingUntil(spaceId: String, today: CalendarDate, last: Month): List<PendingEntry> =
+    generateSequence(today.month + -LATE_MONTHS) { it.next() }.takeWhile { it <= last }
+        .flatMap { pendingEntries(spaceId, it) }.filterNot { it.onCard }.sortedBy { it.entry.date }.toList()
 
 /** Entries and transfers already recorded with a future date. */
 private fun Connection.changesAfter(accountId: String, today: CalendarDate, end: CalendarDate): List<Pair<String, Long>> = query(

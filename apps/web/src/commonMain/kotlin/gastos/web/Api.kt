@@ -10,7 +10,6 @@ import gastos.contracts.BudgetView
 import gastos.contracts.CardOverview
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
-import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.ForecastView
 import gastos.contracts.HouseholdUser
@@ -22,6 +21,7 @@ import gastos.contracts.OutlookView
 import gastos.contracts.RecurrenceAfterDelete
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
+import gastos.contracts.SearchView
 import gastos.contracts.SetupRequest
 import gastos.contracts.Space
 import gastos.contracts.StatementView
@@ -115,9 +115,9 @@ class Api(private val baseUrl: String) {
     suspend fun saveBudget(spaceId: String, from: Month, budget: BudgetInput) =
         putJson("/api/ledger/$spaceId/budget?from=${from.iso}", budget)
 
-    /** Looks at every month. The most recent entries come first. */
-    suspend fun search(spaceId: String, text: String): List<Entry> =
-        http.get("$baseUrl/api/ledger/$spaceId/search") { parameter("text", text) }.orThrow().body()
+    /** Looks at every month. */
+    suspend fun search(spaceId: String, today: CalendarDate, text: String): SearchView =
+        http.get("$baseUrl/api/ledger/$spaceId/search?today=${today.iso}") { parameter("text", text) }.orThrow().body()
 
     /** The cards with their statements from the given month on, plus older ones that were not fully paid. */
     suspend fun cards(spaceId: String, from: Month): List<CardOverview> =

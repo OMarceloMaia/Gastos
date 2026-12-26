@@ -2,11 +2,11 @@ package gastos.ledger
 
 import gastos.contracts.BalancePoint
 import gastos.contracts.CategorySummary
-import gastos.contracts.Entry
 import gastos.contracts.EntryKind
 import gastos.contracts.ForecastView
 import gastos.contracts.MonthTotal
 import gastos.contracts.PendingEntry
+import gastos.contracts.SearchView
 import gastos.contracts.SummaryView
 import gastos.model.CalendarDate
 import gastos.model.Money
@@ -63,13 +63,21 @@ class OverviewService(private val database: Database) {
     }
 
     /** Looks for every word in the description, category, account and amount, ignoring case and accents. */
-    suspend fun search(spaceId: String, text: String): List<Entry> {
+    suspend fun search(spaceId: String, today: CalendarDate, text: String): SearchView {
         val words = text.normalized().split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
-        return database.transaction { c -> c.entries("e.space_id = ?", spaceId) }.asSequence().filter { entry ->
-            val content = "${entry.description} ${entry.categoryName} ${entry.accountName} ${Money(entry.amountCents).format()}".normalized()
-            words.all { it in content }
-        }.take(SEARCH_LIMIT).toList()
+        if (words.isEmpty()) return SearchView(emptyList(), emptyList())
+        fun matches(description: String, category: String, account: String, cents: Long): Boolean {
+            val content = "$description $category $account ${Money(cents).format()}".normalized()
+            return words.all { it in content }
+        }
+        return database.transaction { c ->
+            SearchView(
+                entries = c.entries("e.space_id = ?", spaceId).asSequence()
+                    .filter { matches(it.description, it.categoryName, it.accountName, it.amountCents) }.take(SEARCH_LIMIT).toList(),
+                pending = c.pendingUntil(spaceId, today, today.month + SEARCH_MONTHS_AHEAD).distinctBy { it.id }
+                    .filter { matches(it.entry.description, it.categoryName, it.accountName, it.entry.amountCents) },
+            )
+        }
     }
 
     private fun Connection.categorySummaries(
@@ -109,5 +117,6 @@ class OverviewService(private val database: Database) {
         const val SUMMARY_MONTHS = 6
         const val STATEMENT_MONTHS = 6
         const val SEARCH_LIMIT = 100
+        const val SEARCH_MONTHS_AHEAD = 12
     }
 }

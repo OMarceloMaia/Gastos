@@ -138,28 +138,41 @@ private fun TimelineSection(
     canConfirm: Boolean,
     actions: ForecastActions,
 ) {
-    // Confirmed items close right away. New data takes them out, or brings them back when something failed.
-    val closing = remember(version) { mutableStateListOf<PendingEntry>() }
-    val shown = entrance(1100)
     Section("O que vem pela frente", action = { LinkText("Recorrentes", actions.onRecurring) }) {
         if (forecast.pending.isEmpty() && forecast.statements.isEmpty()) {
             Text("Nada previsto neste período.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        val rows = (forecast.pending.map { it.entry.date to it } + forecast.statements.map { it.dueDate to it }).sortedBy { it.first }
-        Column(Modifier.fillMaxWidth()) {
-            rows.forEachIndexed { index, (_, item) ->
-                key(if (item is PendingEntry) item.id + item.entry.date else item) {
-                    AnimatedVisibility(item !in closing, exit = shrinkVertically(tween(400, delayMillis = 120)) + fadeOut(tween(250))) {
-                        Column(Modifier.risingItem(shown, index, rows.size)) {
-                            when (item) {
-                                is PendingEntry -> PendingRow(item, today, canConfirm, actions.onOpenPending) {
-                                    closing += item
-                                    actions.onConfirm(item)
-                                }
-                                is StatementSummary -> StatementTimelineRow(item, today, actions)
+        Timeline(forecast.pending, forecast.statements, version, today, canConfirm, actions)
+    }
+}
+
+/** What is still to be paid or received, the oldest first, with a button to confirm each one. */
+@Composable
+fun Timeline(
+    pending: List<PendingEntry>,
+    statements: List<StatementSummary>,
+    version: Any,
+    today: CalendarDate,
+    canConfirm: Boolean,
+    actions: ForecastActions,
+) {
+    // Confirmed items close right away. New data takes them out, or brings them back when something failed.
+    val closing = remember(version) { mutableStateListOf<PendingEntry>() }
+    val shown = entrance(1100)
+    val rows = (pending.map { it.entry.date to it } + statements.map { it.dueDate to it }).sortedBy { it.first }
+    Column(Modifier.fillMaxWidth()) {
+        rows.forEachIndexed { index, (_, item) ->
+            key(if (item is PendingEntry) item.id + item.entry.date else item) {
+                AnimatedVisibility(item !in closing, exit = shrinkVertically(tween(400, delayMillis = 120)) + fadeOut(tween(250))) {
+                    Column(Modifier.risingItem(shown, index, rows.size)) {
+                        when (item) {
+                            is PendingEntry -> PendingRow(item, today, canConfirm, actions.onOpenPending) {
+                                closing += item
+                                actions.onConfirm(item)
                             }
-                            HorizontalDivider(color = chartColors.grid)
+                            is StatementSummary -> StatementTimelineRow(item, today, actions)
                         }
+                        HorizontalDivider(color = chartColors.grid)
                     }
                 }
             }

@@ -54,7 +54,7 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - What repeats on a credit card is never confirmed by hand. It is recorded when its month begins, and until then it shows up
   only as expected inside the statements, so the same amount never appears twice.
 - What has a future date on a bank account is not an entry yet. It is a bill, or the first month of a rule, and it only
-  counts as spent or received when someone confirms it.
+  counts as spent or received when someone confirms it. Until then, the Entries show it apart, above what already happened.
 - Deleting an entry that confirmed a recurring rule can put the month back as pending, close the month or end the rule.
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.

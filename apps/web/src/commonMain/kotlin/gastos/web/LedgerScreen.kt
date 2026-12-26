@@ -45,6 +45,7 @@ import gastos.contracts.LedgerOptions
 import gastos.contracts.MonthView
 import gastos.contracts.OutlookView
 import gastos.contracts.PendingEntry
+import gastos.contracts.SearchView
 import gastos.contracts.Space
 import gastos.contracts.SpaceKind
 import gastos.contracts.SummaryView
@@ -111,7 +112,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
     var isEntering by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(EntriesFilter()) }
     var restoreUndo by remember { mutableStateOf<RestoreUndo?>(null) }
-    var found by remember { mutableStateOf<List<Entry>?>(null) }
+    var found by remember { mutableStateOf<SearchView?>(null) }
     val scrolls = remember { MonthTab.entries.associateWith { ScrollState(0) } }
     var page by remember { mutableStateOf<Page>(Page.MonthPage) }
     val snackbar = remember { SnackbarHostState() }
@@ -158,7 +159,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         if (space == null || !filter.isSearching) return@LaunchedEffect
         delay(300)
         try {
-            found = api.search(space.id, filter.text)
+            found = api.search(space.id, platform.today(), filter.text)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -332,8 +333,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                                 onFilter = { filter = it },
                                                 onOpen = { page = Page.FormPage(FormMode.EditEntry(it)) },
                                                 onOpenTransfer = { page = Page.TransferPage(it) },
-                                                onOpenExpected = forecastActions.onOpenPending,
-                                                onOpenStatement = forecastActions.onOpenStatement,
+                                                version = data,
+                                                canConfirm = !runner.running,
+                                                forecastActions = forecastActions,
                                             )
                                         }
                                     }

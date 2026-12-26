@@ -258,7 +258,10 @@ object LedgerFeature : ServerFeature {
                 val days = call.request.queryParameters["days"]?.toIntOrNull()?.takeIf { it in 1..120 } ?: throw ApiFailure(400, "Período inválido")
                 call.respond(overview.forecast(call.updatedSpace(), today, days))
             }
-            get("/search") { call.respond(overview.search(call.updatedSpace(), call.request.queryParameters["text"].orEmpty())) }
+            get("/search") {
+                val today = dateOf(call.request.queryParameters["today"])
+                call.respond(overview.search(call.updatedSpace(), today, call.request.queryParameters["text"].orEmpty()))
+            }
 
             get("/cards") {
                 call.respond(cards.overview(call.updatedSpace(), monthOf(call.request.queryParameters["from"])))
