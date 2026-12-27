@@ -33,6 +33,7 @@ internal fun EntryInput.validated(): EntryInput {
     if (paidInstallments !in 0 until installments) throw ApiFailure(400, "As parcelas já pagas precisam ser menos que o total")
     if (amountCents < installments) throw ApiFailure(400, "Valor baixo demais para tantas parcelas")
     statementMonth?.let(::requireValidMonth)
+    if (sharedWith != null && kind != EntryKind.EXPENSE) throw ApiFailure(400, "Só um gasto pode ser compartilhado")
     return copy(description = validDescription(description))
 }
 
@@ -95,22 +96,22 @@ internal fun Connection.putEntry(spaceId: String, userId: String, id: String, in
     val updated = execute(
         """
         UPDATE entry SET kind = ?, amount_cents = ?, description = ?, occurred_on = ?, account_id = ?, category_id = ?,
-            installments = ?, paid_installments = ?, statement_month = ?, updated_at = ?, deleted_at = NULL
+            installments = ?, paid_installments = ?, statement_month = ?, shared_with = ?, updated_at = ?, deleted_at = NULL
         WHERE id = ? AND space_id = ?
         """,
         input.kind.name, input.amountCents, input.description, input.date, input.accountId, input.categoryId,
-        input.installments, input.paidInstallments, firstStatement?.iso, now, id, spaceId,
+        input.installments, input.paidInstallments, firstStatement?.iso, input.sharedWith, now, id, spaceId,
     )
     if (updated == 0) {
         requireUnusedId("entry", id)
         execute(
             """
             INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id, category_id,
-                installments, paid_installments, statement_month, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                installments, paid_installments, statement_month, shared_with, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             id, spaceId, input.kind.name, input.amountCents, input.description, input.date, input.accountId, input.categoryId,
-            input.installments, input.paidInstallments, firstStatement?.iso, userId, now, now,
+            input.installments, input.paidInstallments, firstStatement?.iso, input.sharedWith, userId, now, now,
         )
     }
 
@@ -130,7 +131,7 @@ internal fun Connection.addInstallments(id: String, input: EntryInput, firstStat
 }
 
 internal const val ENTRY_COLUMNS = """
-    e.id, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
+    e.id, e.space_id, e.shared_with, e.kind, e.amount_cents, e.description, e.occurred_on, e.account_id, a.name AS account_name,
     e.category_id, c.name AS category_name, e.created_by, a.closing_day IS NOT NULL AS on_card,
     e.installments, e.paid_installments, e.statement_month,
     (SELECT o.rule_id FROM recurring_occurrence o WHERE o.entry_id = e.id LIMIT 1) AS rule_id,
@@ -142,6 +143,7 @@ internal const val ENTRY_TABLES =
 
 internal fun ResultSet.toEntry() = Entry(
     id = getString("id"),
+    spaceId = getString("space_id"),
     kind = EntryKind.valueOf(getString("kind")),
     amountCents = getLong("amount_cents"),
     description = getString("description"),
@@ -156,6 +158,7 @@ internal fun ResultSet.toEntry() = Entry(
     paidInstallments = getInt("paid_installments"),
     statementMonth = getString("statement_month"),
     recurrence = getString("rule_id")?.let { Recurrence(it, getString("rule_month")) },
+    sharedWith = getString("shared_with"),
 )
 
 internal fun Connection.entries(where: String, vararg values: Any?): List<Entry> = query(

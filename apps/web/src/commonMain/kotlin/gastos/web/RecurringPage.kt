@@ -78,7 +78,7 @@ private fun RuleRow(rule: RecurringRule, onClick: () -> Unit) {
         Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(rule.entry.description.ifEmpty { rule.categoryName }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TaggedTitle(rule.entry.description.ifEmpty { rule.categoryName }, rule.entry.sharedWith)
             Text(
                 "${intervalLabel(rule.intervalMonths)}, dia $day, ${rule.accountName}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -88,6 +88,9 @@ private fun RuleRow(rule: RecurringRule, onClick: () -> Unit) {
             )
         }
         val sign = if (rule.entry.kind == EntryKind.INCOME) "+" else ""
-        Text(sign + Money(rule.entry.amountCents).format(), fontWeight = FontWeight.Medium)
+        Column(horizontalAlignment = Alignment.End) {
+            Text(sign + Money(rule.entry.amountCents).format(), fontWeight = FontWeight.Medium)
+            if (rule.varies && !rule.onCard) SmallText("previsto")
+        }
     }
 }

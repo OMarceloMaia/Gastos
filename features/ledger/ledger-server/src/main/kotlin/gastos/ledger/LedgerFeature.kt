@@ -1,6 +1,11 @@
 package gastos.ledger
 
+import gastos.contracts.ConfirmInput
+import gastos.contracts.EntryInput
 import gastos.contracts.RecurrenceAfterDelete
+import gastos.contracts.RecurringInput
+import gastos.contracts.SpaceKind
+import gastos.contracts.User
 import gastos.model.CalendarDate
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -178,6 +183,30 @@ object LedgerFeature : ServerFeature {
             """,
             "CREATE INDEX bill_by_month ON bill (space_id, due_on)",
         ),
+        Migration(
+            8,
+            // Another space in which the expense also shows up. Null keeps it private.
+            "ALTER TABLE entry ADD COLUMN shared_with TEXT",
+            "ALTER TABLE recurring_rule ADD COLUMN shared_with TEXT",
+            "ALTER TABLE bill ADD COLUMN shared_with TEXT",
+            // Null in the rules that were saved before this column. Sharing one means saving it again.
+            "ALTER TABLE recurring_rule ADD COLUMN created_by TEXT",
+            "CREATE INDEX entry_by_sharing ON entry (shared_with, occurred_on)",
+        ),
+        Migration(
+            9,
+            "ALTER TABLE recurring_rule ADD COLUMN varies INTEGER NOT NULL DEFAULT 0",
+            // The real bill of a month that is not paid yet.
+            """
+            CREATE TABLE recurring_bill (
+                rule_id TEXT NOT NULL REFERENCES recurring_rule(id),
+                month TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                due_on TEXT NOT NULL,
+                PRIMARY KEY (rule_id, month)
+            )
+            """,
+        ),
     )
 
     override val backup = LedgerBackup
@@ -191,6 +220,7 @@ object LedgerFeature : ServerFeature {
         val overview = OverviewService(context.database)
         val outlook = OutlookService(context.database)
         val budgets = BudgetService(context.database)
+        val sharing = SharingService(context.database)
 
         suspend fun ApplicationCall.space(): String = requireSpace(context, requireUser(context))
 
@@ -198,6 +228,15 @@ object LedgerFeature : ServerFeature {
         suspend fun ApplicationCall.updatedSpace(): String {
             val user = requireUser(context)
             return requireSpace(context, user).also { recurring.postOnCards(it, user.id, YearMonth.now().let { now -> Month(now.year, now.monthValue) }) }
+                .also { sharing.matchCategories(it) }
+        }
+
+        /** An expense can only be shared with a shared space of the same person. */
+        suspend fun requireShareable(user: User, space: String, input: EntryInput): EntryInput {
+            val target = input.sharedWith ?: return input
+            val isShared = context.spaceAccess.spacesOf(user.id).any { it.id == target && it.kind == SpaceKind.SHARED }
+            if (!isShared || target == space) throw ApiFailure(400, "Não é possível compartilhar com este espaço")
+            return input
         }
         fun ApplicationCall.itemId(): String = parameters["id"].orEmpty()
         fun dateOf(text: String?): CalendarDate = CalendarDate.parse(text.orEmpty()) ?: throw ApiFailure(400, "Data inválida")
@@ -227,10 +266,11 @@ object LedgerFeature : ServerFeature {
                 val space = call.updatedSpace()
                 call.respond(service.month(space, monthOf(call.request.queryParameters["month"])))
             }
+            get("/entries/{id}") { call.respond(service.entry(call.space(), call.itemId())) }
             put("/entries/{id}") {
                 val user = call.requireUser(context)
                 val space = call.requireSpace(context, user)
-                service.saveEntry(space, user.id, call.itemId(), call.receive())
+                service.saveEntry(space, user.id, call.itemId(), requireShareable(user, space, call.receive<EntryInput>()))
                 call.respond(HttpStatusCode.NoContent)
             }
             delete("/entries/{id}") {
@@ -290,7 +330,11 @@ object LedgerFeature : ServerFeature {
 
             get("/recurring") { call.respond(recurring.rules(call.updatedSpace())) }
             put("/recurring/{id}") {
-                recurring.saveRule(call.space(), call.itemId(), call.receive())
+                val user = call.requireUser(context)
+                val space = call.requireSpace(context, user)
+                val input = call.receive<RecurringInput>()
+                requireShareable(user, space, input.entry)
+                recurring.saveRule(space, user.id, call.itemId(), input)
                 call.respond(HttpStatusCode.NoContent)
             }
             // Ends the rule: nothing is due from this month on. What was confirmed stays.
@@ -301,7 +345,18 @@ object LedgerFeature : ServerFeature {
             put("/recurring/{id}/{month}") {
                 val user = call.requireUser(context)
                 val space = call.requireSpace(context, user)
-                recurring.confirm(space, user.id, call.itemId(), monthOf(call.parameters["month"]), call.receive())
+                val input = call.receive<ConfirmInput>()
+                requireShareable(user, space, input.entry)
+                recurring.confirm(space, user.id, call.itemId(), monthOf(call.parameters["month"]), input)
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/recurring/{id}/{month}/bill") {
+                recurring.saveBill(call.space(), call.itemId(), monthOf(call.parameters["month"]), call.receive())
+                call.respond(HttpStatusCode.NoContent)
+            }
+            // The month goes back to the plan.
+            delete("/recurring/{id}/{month}/bill") {
+                recurring.deleteBill(call.space(), call.itemId(), monthOf(call.parameters["month"]))
                 call.respond(HttpStatusCode.NoContent)
             }
             put("/recurring/{id}/{month}/skip") {
@@ -316,7 +371,7 @@ object LedgerFeature : ServerFeature {
             put("/bills/{id}") {
                 val user = call.requireUser(context)
                 val space = call.requireSpace(context, user)
-                bills.save(space, user.id, call.itemId(), call.receive())
+                bills.save(space, user.id, call.itemId(), requireShareable(user, space, call.receive<EntryInput>()))
                 call.respond(HttpStatusCode.NoContent)
             }
             delete("/bills/{id}") {
@@ -326,7 +381,7 @@ object LedgerFeature : ServerFeature {
             put("/bills/{id}/confirm") {
                 val user = call.requireUser(context)
                 val space = call.requireSpace(context, user)
-                bills.confirm(space, user.id, call.itemId(), call.receive())
+                bills.confirm(space, user.id, call.itemId(), requireShareable(user, space, call.receive<EntryInput>()))
                 call.respond(HttpStatusCode.NoContent)
             }
 

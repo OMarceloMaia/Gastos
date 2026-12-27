@@ -72,13 +72,18 @@ internal fun Connection.statementsDue(spaceId: String, month: Month): List<State
 
 internal fun Connection.statementItems(where: String, vararg values: Any?): List<StatementItem> = query(
     """
-    SELECT $ENTRY_COLUMNS, i.number AS installment, i.amount_cents AS installment_cents
+    SELECT $ENTRY_COLUMNS, i.number AS installment, i.amount_cents AS installment_cents, i.statement_month AS due_month,
+        a.closing_day, a.due_day
     FROM $ENTRY_TABLES JOIN entry_installment i ON i.entry_id = e.id
     WHERE e.deleted_at IS NULL AND $where
     ORDER BY e.occurred_on DESC, e.created_at DESC, e.id
     """,
     *values,
-) { StatementItem(it.toEntry(), it.getInt("installment"), it.getLong("installment_cents")) }
+) {
+    val cycle = CardCycle(it.getInt("closing_day"), it.getInt("due_day"))
+    val due = cycle.dueDate(checkNotNull(Month.parse(it.getString("due_month"))))
+    StatementItem(it.toEntry(), it.getInt("installment"), it.getLong("installment_cents"), due.iso)
+}
 
 internal fun ResultSet.toAccount(): Account {
     val closingDay = getInt("closing_day")
@@ -99,9 +104,10 @@ internal fun Connection.cards(spaceId: String): List<Pair<Account, Boolean>> = q
 internal fun Connection.expectedOnCard(spaceId: String, card: Account, statement: Month): List<PendingEntry> {
     val cycle = checkNotNull(card.card).let { CardCycle(it.closingDay, it.dueDay) }
     // A purchase is never due more than two months later.
-    return (2 downTo 0).flatMap { pendingEntries(spaceId, statement + -it) }.filter {
+    val expected = (2 downTo 0).flatMap { allPending(spaceId, statement + -it) }.filter {
         it.entry.accountId == card.id && cycle.statementFor(checkNotNull(CalendarDate.parse(it.entry.date))) == statement
     }
+    return asSeenFrom(spaceId, expected)
 }
 
 private fun Connection.summary(spaceId: String, card: Account, month: Month): StatementSummary {

@@ -103,6 +103,7 @@ fun StatementPage(
                     "parcela ${item.installment} de ${entry.installments}".takeIf { entry.installments > 1 },
                     entry.categoryName.takeIf { entry.description.isNotEmpty() },
                 ),
+                sharedWith = entry.sharedWith,
                 amount = (if (entry.kind == EntryKind.INCOME) "-" else "") + Money(item.amountCents).format(),
                 onClick = { onOpenEntry(entry) },
             )
@@ -125,6 +126,7 @@ fun StatementPage(
                         CalendarDate.parse(pending.entry.date)?.format(),
                         pending.categoryName.takeIf { pending.entry.description.isNotEmpty() },
                     ),
+                    sharedWith = pending.entry.sharedWith,
                     amount = (if (pending.entry.kind == EntryKind.INCOME) "-" else "") + Money(pending.entry.amountCents).format(),
                     onClick = { onOpenExpected(pending) },
                 )

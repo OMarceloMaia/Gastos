@@ -4,6 +4,7 @@ import gastos.contracts.BackupPreview
 import gastos.contracts.BackupSpacePreview
 import gastos.contracts.HouseholdUser
 import gastos.contracts.Space
+import gastos.contracts.SpaceKind
 import gastos.contracts.User
 import gastos.model.CalendarDate
 import gastos.server.ApiFailure
@@ -47,11 +48,12 @@ class BackupService(private val context: ServerContext) {
         val file = read(text)
         val chosen = targets(user, file).filter { (space, _) -> space.id in spaceIds }
         if (chosen.isEmpty() || chosen.size != spaceIds.size) throw ApiFailure(400, "Escolha o que restaurar")
+        val shared = context.spaceAccess.spacesOf(user.id).find { it.kind == SpaceKind.SHARED }?.id
         val userIds = sameUsers(file.users, context.household.users())
         database.transaction { c ->
             chosen.forEach { (space, saved) ->
                 saved.data.forEach { (feature, data) ->
-                    backups.getValue(feature).restore(c, space.id, data) { userIds[it] ?: user.id }
+                    backups.getValue(feature).restore(c, space.id, data, shared) { userIds[it] ?: user.id }
                 }
             }
         }

@@ -23,6 +23,7 @@ import gastos.contracts.CategoryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.Invitation
 import gastos.contracts.LedgerOptions
+import gastos.contracts.Space
 import gastos.contracts.User
 
 @Composable
@@ -33,6 +34,8 @@ fun SettingsPage(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
+    /** The one on the screen, which may be another one. */
+    exported: Space,
     restoreUndo: RestoreUndo?,
     onRestored: (RestoreUndo?) -> Unit,
     onChanged: () -> Unit,
@@ -78,7 +81,7 @@ fun SettingsPage(
     }
 
     Section("Convidar alguém de casa")
-    Text("A pessoa cria o próprio login e passa a ver o espaço Casa. O seu espaço Pessoal continua só seu.")
+    Text("A pessoa cria o próprio login e passa a ver o espaço Casa. Do seu espaço Pessoal, ela só vê os gastos com a tag Casa, sem o nome da conta nem do cartão.")
     val current = invitation
     if (current == null) {
         OutlinedButton(enabled = !runner.running, onClick = { runner.run { invitation = api.invite() } }) { Text("Gerar convite") }
@@ -91,8 +94,8 @@ fun SettingsPage(
     BackupSettings(api, platform, rememberActionRunner(onLoggedOut), restoreUndo, onRestored)
 
     Section("Planilha")
-    Text("Só os lançamentos e as transferências do espaço $spaceName, para abrir no Excel.")
-    OutlinedButton(onClick = { platform.download("/api/ledger/$spaceId/export.csv") }) { Text("Exportar $spaceName em CSV") }
+    Text("Só os lançamentos e as transferências do espaço ${exported.name}, para abrir no Excel.")
+    OutlinedButton(onClick = { platform.download("/api/ledger/${exported.id}/export.csv") }) { Text("Exportar ${exported.name} em CSV") }
 
     HorizontalDivider(Modifier.padding(top = 12.dp))
     TextButton(

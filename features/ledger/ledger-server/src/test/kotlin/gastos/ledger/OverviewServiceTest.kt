@@ -84,7 +84,7 @@ class OverviewServiceTest {
     @Test
     fun summaryShowsWhatIsStillPending() = runBlocking {
         save(input(300000, kind = EntryKind.INCOME, date = "2026-12-05"))
-        recurring.saveRule("home", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
         val summary = service.summary("home", december)
         assertEquals(300000L, summary.incomeCents)
         assertEquals(11990L, summary.pendingExpenseCents)
@@ -95,9 +95,9 @@ class OverviewServiceTest {
     fun projectsTheBalance() = runBlocking {
         createCard()
         balances.setBalance("home", bank(), BalanceInput(284510, today.iso))
-        recurring.saveRule("home", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
-        recurring.saveRule("home", id(), RecurringInput(input(620000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
-        recurring.saveRule("home", id(), RecurringInput(input(3990, date = "2026-12-29", onCard = true), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(620000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(3990, date = "2026-12-29", onCard = true), 1))
         save(input(74230, onCard = true))
         save(input(1000, date = "2026-12-26"))
 
@@ -127,7 +127,7 @@ class OverviewServiceTest {
     fun lateItemsLeaveToday() = runBlocking {
         balances.setBalance("home", bank(), BalanceInput(100000, today.iso))
         val rent = id()
-        recurring.saveRule("home", rent, RecurringInput(input(30000, date = "2026-11-10"), 1))
+        recurring.saveRule("home", "ana", rent, RecurringInput(input(30000, date = "2026-11-10"), 1))
         recurring.confirm("home", "ana", rent, Month(2026, 11), ConfirmInput(id(), input(30000, date = "2026-11-10")))
         balances.setBalance("home", bank(), BalanceInput(100000, today.iso))
 
@@ -206,12 +206,12 @@ class OverviewServiceTest {
         createCard()
         balances.setBalance("home", bank(), BalanceInput(284510, today.iso))
         val rent = id()
-        recurring.saveRule("home", rent, RecurringInput(input(150000, date = "2026-11-05"), 1))
+        recurring.saveRule("home", "ana", rent, RecurringInput(input(150000, date = "2026-11-05"), 1))
         recurring.confirm("home", "ana", rent, Month(2026, 11), ConfirmInput(id(), input(150000, date = "2026-11-05")))
         recurring.confirm("home", "ana", rent, december, ConfirmInput(id(), input(150000, date = "2026-12-05")))
-        recurring.saveRule("home", id(), RecurringInput(input(620000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
-        recurring.saveRule("home", id(), RecurringInput(input(96000, date = "2026-04-10"), 12))
-        recurring.saveRule("home", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(620000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(96000, date = "2026-04-10"), 12))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(11990, date = "2026-12-28"), 1))
         save(input(40000, date = "2026-10-10"))
         save(input(20000, date = "2026-11-11"))
         save(input(99900, onCard = true, installments = 3, description = "Tênis"))
@@ -238,7 +238,7 @@ class OverviewServiceTest {
         balances.setBalance("home", bank(), BalanceInput(100000, today.iso))
         save(input(20000, date = "2026-10-20", onCard = true))
         save(input(50000, onCard = true))
-        recurring.saveRule("home", id(), RecurringInput(input(3990, date = "2026-12-20", onCard = true), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(3990, date = "2026-12-20", onCard = true), 1))
         recurring.postOnCards("home", "ana", december)
 
         // One closed statement, from November, and nothing on the one from December.

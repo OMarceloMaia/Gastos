@@ -10,12 +10,14 @@ import gastos.contracts.BudgetView
 import gastos.contracts.CardOverview
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
+import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.ForecastView
 import gastos.contracts.HouseholdUser
 import gastos.contracts.Invitation
 import gastos.contracts.LedgerOptions
 import gastos.contracts.LoginRequest
+import gastos.contracts.MonthBillInput
 import gastos.contracts.MonthView
 import gastos.contracts.OutlookView
 import gastos.contracts.RecurrenceAfterDelete
@@ -96,6 +98,9 @@ class Api(private val baseUrl: String) {
 
     suspend fun options(spaceId: String): LedgerOptions = http.get("$baseUrl/api/ledger/$spaceId/options").orThrow().body()
 
+    /** Only in the space it belongs to. */
+    suspend fun entry(spaceId: String, id: String): Entry = http.get("$baseUrl/api/ledger/$spaceId/entries/$id").orThrow().body()
+
     suspend fun month(spaceId: String, month: Month): MonthView =
         http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}").orThrow().body()
 
@@ -159,6 +164,13 @@ class Api(private val baseUrl: String) {
 
     suspend fun confirmRecurring(spaceId: String, ruleId: String, month: Month, confirmation: ConfirmInput) =
         putJson("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}", confirmation)
+
+    /** The month keeps waiting, now with the real amount. */
+    suspend fun saveMonthBill(spaceId: String, ruleId: String, month: Month, bill: MonthBillInput) =
+        putJson("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/bill", bill)
+
+    suspend fun deleteMonthBill(spaceId: String, ruleId: String, month: Month) =
+        delete("/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/bill")
 
     suspend fun skipRecurring(spaceId: String, ruleId: String, month: Month) {
         http.put("$baseUrl/api/ledger/$spaceId/recurring/$ruleId/${month.iso}/skip").orThrow()

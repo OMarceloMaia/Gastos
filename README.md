@@ -14,6 +14,8 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 - **New month (0.6.0):** Summary, Forecast and Entries tabs with animated charts, search and filters, a quick entry,
   monthly limits by category and a view of the next twelve months.
 - **Backup (0.7.0):** everything goes to a file and comes back from it, in Settings. There are no automatic backups yet.
+- **Shared expenses (0.8.0):** a tag shows a personal expense in the Home space too, which gathers what everyone shares.
+- **Bills that vary (0.8.0):** a monthly bill has a planned amount, and each month gets the real one when it arrives.
 
 ## Running locally (Windows)
 
@@ -55,9 +57,13 @@ Open http://localhost:8080. The setup code for the first account is printed in t
   only as expected inside the statements, so the same amount never appears twice.
 - What has a future date on a bank account is not an entry yet. It is a bill, or the first month of a rule, and it only
   counts as spent or received when someone confirms it. Until then, the Entries show it apart, above what already happened.
+- The amount of a rule is a plan. When the real bill of a month arrives, its amount and date are saved for that month alone,
+  which stays pending until it is paid. Only a person changes the plan; the app just suggests the average.
 - Deleting an entry that confirmed a recurring rule can put the month back as pending, close the month or end the rule.
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.
+- A shared expense stays in the personal space of whoever paid it and counts in both spaces. The shared space never gets the
+  name or the id of the account, matches the categories by name, and only the owner can change or confirm the expense.
 - A backup file holds the spaces that its owner can see, without logins or passwords. A restore replaces whole spaces in a
   single transaction, after checking the entire file. Old files must always open: a new field needs a default value.
 

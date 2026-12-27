@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,10 +25,12 @@ import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
+import gastos.contracts.MonthBillInput
 import gastos.contracts.PendingEntry
 import gastos.contracts.RecurrenceAfterDelete
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
+import gastos.contracts.Space
 import gastos.model.CalendarDate
 import gastos.model.CardCycle
 import gastos.model.Money
@@ -42,6 +45,7 @@ sealed interface FormMode {
         val description: String = "",
         val categoryId: String? = null,
         val accountId: String? = null,
+        val isShared: Boolean = false,
     ) : FormMode
     data class EditEntry(val entry: Entry) : FormMode
     data class ConfirmPending(val pending: PendingEntry, val month: Month) : FormMode
@@ -87,6 +91,8 @@ fun EntryForm(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
+    /** The shared space in which an expense can also show up. Null when this is that space. */
+    home: Space?,
     mode: FormMode,
     onDone: () -> Unit,
     /** Leaves the form after an action that can be undone. */
@@ -111,6 +117,7 @@ fun EntryForm(
     }
     var categoryId by remember { mutableStateOf(initial?.input?.categoryId ?: started?.categoryId) }
     var accountId by remember { mutableStateOf(initial?.input?.accountId ?: started?.accountId ?: options.accounts.firstOrNull()?.id) }
+    var isShared by remember { mutableStateOf(if (initial != null) initial.input.sharedWith != null else started?.isShared == true) }
     var installments by remember { mutableStateOf(initial?.input?.installments?.takeIf { it > 1 }?.toString().orEmpty()) }
     var paidInstallments by remember { mutableStateOf((initial?.input?.paidInstallments ?: 0).toString()) }
     // Null follows the card days. Banks sometimes put a purchase on another statement, so it can be changed.
@@ -125,6 +132,8 @@ fun EntryForm(
             },
         )
     }
+    // Whether the amount of a bill that repeats is only a plan.
+    var varies by remember { mutableStateOf((mode as? FormMode.EditRule)?.rule?.varies == true) }
     val runner = rememberActionRunner(onSessionEnded)
 
     val accounts = options.accounts.withItem(initial?.let { Account(it.input.accountId, it.accountName) }) { it.id }
@@ -153,7 +162,7 @@ fun EntryForm(
         is FormMode.NewEntry -> if (frequency.months == 0) {
             if (waits(day)) api.saveBill(spaceId, newEntryId, input) else api.saveEntry(spaceId, newEntryId, input)
         } else {
-            api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), frequency.months))
+            api.saveRecurring(spaceId, newRuleId, RecurringInput(input.copy(statementMonth = null), frequency.months, varies && !onCard))
             if (waits(day)) Unit else api.confirmRecurring(spaceId, newRuleId, day.month, ConfirmInput(newEntryId, input))
         }
         is FormMode.EditEntry -> api.saveEntry(spaceId, mode.entry.id, input)
@@ -162,8 +171,8 @@ fun EntryForm(
         } else {
             api.confirmBill(spaceId, mode.pending.id, input)
         }
-        FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, frequency.months))
-        is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, frequency.months))
+        FormMode.NewRule -> api.saveRecurring(spaceId, newRuleId, RecurringInput(input, frequency.months, varies && !onCard))
+        is FormMode.EditRule -> api.saveRecurring(spaceId, mode.rule.id, RecurringInput(input, frequency.months, varies && !onCard))
     }
 
     /** Checks what was typed before sending it. */
@@ -184,6 +193,7 @@ fun EntryForm(
                     installments = count,
                     paidInstallments = if (isSplit) paidInstallments.toIntOrNull() ?: 0 else 0,
                     statementMonth = chosenStatement?.iso.takeIf { onCard && !isRule },
+                    sharedWith = home?.id.takeIf { isShared && kind == EntryKind.EXPENSE },
                 )
                 send(input, day)
                 onDone()
@@ -209,6 +219,7 @@ fun EntryForm(
     if (mode is FormMode.ConfirmPending) {
         Text(
             when {
+                mode.pending.isEstimate -> "O valor é uma previsão. Informe o da conta que chegou. Os outros meses não mudam."
                 mode.pending.repeats -> "Ajuste o que mudou neste mês. A recorrência continua como está."
                 kind == EntryKind.EXPENSE -> "Confirme quando pagar. Até lá, não conta como gasto."
                 else -> "Confirme quando receber. Até lá, não conta como receita."
@@ -234,6 +245,7 @@ fun EntryForm(
         }
     }
     Field(if (isRule) "Valor previsto em reais" else "Valor em reais", amount, keyboard = KeyboardType.Decimal) { amount = it }
+    if (mode is FormMode.EditRule && varies && !onCard) RecentAverage(mode.rule, amount) { amount = it }
     Text("Categoria", style = MaterialTheme.typography.titleSmall)
     Choices(categories, categories.find { it.id == categoryId }, { it.name }) { categoryId = it.id }
     Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
@@ -246,10 +258,12 @@ fun EntryForm(
         if (it.id != accountId) chosenStatement = null
         accountId = it.id
     }
+    if (home != null && kind == EntryKind.EXPENSE) TagChoice(home, isShared) { isShared = it }
     if (frequencies.isNotEmpty()) {
         Text(if (onCard && !isRule) "Como foi a compra" else "Repetição", style = MaterialTheme.typography.titleSmall)
         Choices(frequencies, frequency, { it.label }) { chosenFrequency = it }
     }
+    if (frequency.months > 0 && !onCard) VariesChoice(varies, isYearly = frequency == Frequency.YEARLY) { varies = it }
     if (isSplit) {
         Field("Número de parcelas", installments, keyboard = KeyboardType.Number) { installments = it.filter(Char::isDigit).take(2) }
         val money = Money.parse(amount)
@@ -308,6 +322,7 @@ fun EntryForm(
                 onUndoable("Conta apagada") { api.saveBill(spaceId, mode.pending.id, mode.pending.entry) }
             }
         } else Column {
+            if (!mode.pending.onCard) MonthBillActions(api, spaceId, mode, amount, date, runner, onUndoable)
             SecondaryAction("Pular este mês", runner) {
                 api.skipRecurring(spaceId, mode.pending.id, mode.month)
                 onUndoable("Mês pulado") { api.unskipRecurring(spaceId, mode.pending.id, mode.month) }
@@ -332,6 +347,82 @@ fun EntryForm(
             }
         }
         is FormMode.NewEntry, FormMode.NewRule -> {}
+    }
+}
+
+/** A rent is always the same, and a power bill is not. */
+@Composable
+private fun VariesChoice(varies: Boolean, isYearly: Boolean, onChange: (Boolean) -> Unit) {
+    Text(if (isYearly) "Valor de cada ano" else "Valor de cada mês", style = MaterialTheme.typography.titleSmall)
+    Choices(listOf(false, true), varies, { if (it) "Pode mudar" else "Sempre igual" }) { onChange(it) }
+    if (varies) Text(
+        "O valor informado é só a previsão. Quando a conta chegar, abra ela em Previstos e informe o valor certo.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Helps to choose the plan. It is a suggestion, so one unusual month never changes the plan by itself. */
+@Composable
+private fun RecentAverage(rule: RecurringRule, typed: String, onUse: (String) -> Unit) {
+    val recent = rule.recentCents
+    if (recent.isEmpty()) return
+    // Nobody plans in cents.
+    val average = Money((recent.sum() / recent.size).let { if (it < 100) it else (it + 50) / 100 * 100 })
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(
+            when {
+                recent.size == 1 -> "Último valor: ${average.format()}"
+                rule.intervalMonths == 1 -> "Média dos últimos ${recent.size} meses: ${average.format()}"
+                else -> "Média das últimas ${recent.size} vezes: ${average.format()}"
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        LinkText("Usar", { onUse(average.formatPlain()) }, Money.parse(typed) != average)
+    }
+}
+
+/** The bill arrived, but it will only be paid later. */
+@Composable
+private fun MonthBillActions(
+    api: Api,
+    spaceId: String,
+    mode: FormMode.ConfirmPending,
+    amount: String,
+    date: String,
+    runner: ActionRunner,
+    onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
+) {
+    val pending = mode.pending
+    val planned = pending.plannedCents
+
+    /** Back to how it was when the form opened. */
+    suspend fun restore() = if (planned == null) {
+        api.deleteMonthBill(spaceId, pending.id, mode.month)
+    } else {
+        api.saveMonthBill(spaceId, pending.id, mode.month, MonthBillInput(pending.entry.amountCents, pending.entry.date))
+    }
+    OutlinedButton(enabled = !runner.running, onClick = {
+        val money = Money.parse(amount)
+        val day = CalendarDate.parseTyped(date)
+        when {
+            money == null || money <= Money.ZERO -> runner.error = "Informe um valor, como 25,90"
+            day == null -> runner.error = "Informe a data no formato dia/mês/ano"
+            else -> runner.run {
+                api.saveMonthBill(spaceId, pending.id, mode.month, MonthBillInput(money.cents, day.iso))
+                onUndoable("Valor de ${mode.month.name}: ${money.format()}") { restore() }
+            }
+        }
+    }) { Text("Salvar valor deste mês") }
+    Text(
+        "Guarda só o valor e a data de ${mode.month.name}, e continua ${if (pending.entry.kind == EntryKind.EXPENSE) "a pagar" else "a receber"}.",
+        Modifier.padding(bottom = 8.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    if (planned != null) SecondaryAction("Voltar para o previsto, ${Money(planned).format()}", runner) {
+        api.deleteMonthBill(spaceId, pending.id, mode.month)
+        onUndoable("Voltou para o valor previsto") { restore() }
     }
 }
 
@@ -393,7 +484,7 @@ private val Entry.notYetText: String
     get() = if (kind == EntryKind.EXPENSE) "Ainda não paguei, voltar para Previstos" else "Ainda não recebi, voltar para Previstos"
 
 private suspend fun Api.restoreRecurring(spaceId: String, rule: RecurringRule) =
-    saveRecurring(spaceId, rule.id, RecurringInput(rule.entry, rule.intervalMonths))
+    saveRecurring(spaceId, rule.id, RecurringInput(rule.entry, rule.intervalMonths, rule.varies))
 
 @Composable
 fun RecentDays(today: CalendarDate, typed: String, onSelect: (String) -> Unit) {

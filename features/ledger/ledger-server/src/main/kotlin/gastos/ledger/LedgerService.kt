@@ -3,6 +3,7 @@ package gastos.ledger
 import gastos.contracts.AccountInput
 import gastos.contracts.Category
 import gastos.contracts.CategoryInput
+import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
@@ -108,17 +109,24 @@ class LedgerService(private val database: Database) {
         }
     }
 
+    suspend fun entry(spaceId: String, id: String): Entry = database.transaction { c ->
+        c.entries("e.id = ? AND e.space_id = ?", id, spaceId).firstOrNull() ?: throw ApiFailure(404, "Lançamento não encontrado")
+    }
+
     suspend fun month(spaceId: String, month: Month): MonthView = database.transaction { c ->
-        val range = arrayOf(spaceId, month.iso, month.next().iso)
         MonthView(
             month = month.iso,
-            entries = c.entries("e.space_id = ? AND a.closing_day IS NULL AND e.occurred_on >= ? AND e.occurred_on < ?", *range),
+            entries = c.visibleEntries(
+                spaceId, "a.closing_day IS NULL AND e.occurred_on >= ? AND e.occurred_on < ?", month.iso, month.next().iso,
+            ),
             transfers = c.transfers(
-                "t.space_id = ? AND t.statement_month IS NULL AND t.occurred_on >= ? AND t.occurred_on < ?", *range,
+                "t.space_id = ? AND t.statement_month IS NULL AND t.occurred_on >= ? AND t.occurred_on < ?",
+                spaceId, month.iso, month.next().iso,
             ),
             statements = c.cards(spaceId).map { (card, _) -> c.statementView(spaceId, card, month) }
                 .filter { it.items.isNotEmpty() || it.expected.isNotEmpty() || it.payments.isNotEmpty() },
             pending = c.pendingEntries(spaceId, month).filterNot { it.onCard },
+            sharedCards = c.sharedCards(spaceId, month),
         )
     }
 
@@ -128,7 +136,7 @@ class LedgerService(private val database: Database) {
      */
     suspend fun exportCsv(spaceId: String): String {
         val (entries, transfers) = database.transaction { c ->
-            c.entries("e.space_id = ?", spaceId) to c.transfers("t.space_id = ?", spaceId)
+            c.visibleEntries(spaceId, "1") to c.transfers("t.space_id = ?", spaceId)
         }
         val entryRows = entries.reversed().map { e ->
             val isExpense = e.kind == EntryKind.EXPENSE
@@ -174,21 +182,6 @@ class LedgerService(private val database: Database) {
         if (archived == 0) throw ApiFailure(404, "Item não encontrado")
     }
 
-    private fun Connection.createDefaults(spaceId: String) {
-        if (query("SELECT 1 FROM account WHERE space_id = ? LIMIT 1", spaceId) { true }.isNotEmpty()) return
-        DEFAULT_ACCOUNTS.forEachIndexed { i, name ->
-            execute("INSERT INTO account (id, space_id, name, position) VALUES (?, ?, ?, ?)", newId(), spaceId, name, i)
-        }
-        DEFAULT_CATEGORIES.forEach { (kind, names) ->
-            names.forEachIndexed { i, name ->
-                execute(
-                    "INSERT INTO category (id, space_id, kind, name, position) VALUES (?, ?, ?, ?, ?)",
-                    newId(), spaceId, kind.name, name, i,
-                )
-            }
-        }
-    }
-
     private fun Connection.requireFreeName(table: String, spaceId: String, id: String, name: String, kind: EntryKind? = null) {
         val names = if (kind == null) {
             query("SELECT name FROM $table WHERE space_id = ? AND id <> ? AND archived_at IS NULL", spaceId, id) { it.getString(1) }
@@ -199,17 +192,29 @@ class LedgerService(private val database: Database) {
         }
         if (names.any { it.equals(name, ignoreCase = true) }) throw ApiFailure(409, "Já existe um item com este nome")
     }
+}
 
-    private fun newId() = UUID.randomUUID().toString()
-
-    private companion object {
-        val DEFAULT_ACCOUNTS = listOf("Conta corrente", "Dinheiro")
-        val DEFAULT_CATEGORIES = mapOf(
-            EntryKind.EXPENSE to listOf(
-                "Mercado", "Moradia", "Contas da casa", "Transporte", "Restaurantes",
-                "Saúde", "Lazer", "Assinaturas", "Educação", "Outros gastos",
-            ),
-            EntryKind.INCOME to listOf("Salário", "Outras receitas"),
-        )
+/** The first accounts and categories, unless the space already has something. */
+internal fun Connection.createDefaults(spaceId: String) {
+    if (query("SELECT 1 FROM account WHERE space_id = ? LIMIT 1", spaceId) { true }.isNotEmpty()) return
+    DEFAULT_ACCOUNTS.forEachIndexed { i, name ->
+        execute("INSERT INTO account (id, space_id, name, position) VALUES (?, ?, ?, ?)", UUID.randomUUID().toString(), spaceId, name, i)
+    }
+    DEFAULT_CATEGORIES.forEach { (kind, names) ->
+        names.forEachIndexed { i, name ->
+            execute(
+                "INSERT INTO category (id, space_id, kind, name, position) VALUES (?, ?, ?, ?, ?)",
+                UUID.randomUUID().toString(), spaceId, kind.name, name, i,
+            )
+        }
     }
 }
+
+private val DEFAULT_ACCOUNTS = listOf("Conta corrente", "Dinheiro")
+private val DEFAULT_CATEGORIES = mapOf(
+    EntryKind.EXPENSE to listOf(
+        "Mercado", "Moradia", "Contas da casa", "Transporte", "Restaurantes",
+        "Saúde", "Lazer", "Assinaturas", "Educação", "Outros gastos",
+    ),
+    EntryKind.INCOME to listOf("Salário", "Outras receitas"),
+)

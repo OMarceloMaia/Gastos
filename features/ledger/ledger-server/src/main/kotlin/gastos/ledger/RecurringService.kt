@@ -3,6 +3,7 @@ package gastos.ledger
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
+import gastos.contracts.MonthBillInput
 import gastos.contracts.PendingEntry
 import gastos.contracts.RecurringInput
 import gastos.contracts.RecurringRule
@@ -24,11 +25,11 @@ class RecurringService(private val database: Database) {
 
     /** The rules that are still active. */
     suspend fun rules(spaceId: String): List<RecurringRule> = database.transaction { c ->
-        c.rules("r.space_id = ? AND r.last_month IS NULL", spaceId)
+        c.rules("r.space_id = ? AND r.last_month IS NULL", spaceId).map { it.copy(recentCents = c.recentAmounts(it.id)) }
     }
 
     /** Creates or replaces a rule. Saving an ended rule makes it active again. Confirmed entries never change. */
-    suspend fun saveRule(spaceId: String, id: String, input: RecurringInput) {
+    suspend fun saveRule(spaceId: String, userId: String, id: String, input: RecurringInput) {
         val entry = input.entry.validated()
         requireUuid(id)
         if (entry.installments > 1) throw ApiFailure(400, "Uma recorrência não pode ser parcelada")
@@ -38,22 +39,22 @@ class RecurringService(private val database: Database) {
             val updated = c.execute(
                 """
                 UPDATE recurring_rule SET kind = ?, amount_cents = ?, description = ?, first_due_on = ?,
-                    interval_months = ?, account_id = ?, category_id = ?, last_month = NULL
+                    interval_months = ?, account_id = ?, category_id = ?, shared_with = ?, created_by = ?, varies = ?, last_month = NULL
                 WHERE id = ? AND space_id = ?
                 """,
                 entry.kind.name, entry.amountCents, entry.description, entry.date,
-                input.intervalMonths, entry.accountId, entry.categoryId, id, spaceId,
+                input.intervalMonths, entry.accountId, entry.categoryId, entry.sharedWith, userId, input.varies, id, spaceId,
             )
             if (updated == 0) {
                 c.requireUnusedId("recurring_rule", id)
                 c.execute(
                     """
                     INSERT INTO recurring_rule (id, space_id, kind, amount_cents, description, first_due_on,
-                        interval_months, account_id, category_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        interval_months, account_id, category_id, shared_with, created_by, varies)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     id, spaceId, entry.kind.name, entry.amountCents, entry.description, entry.date,
-                    input.intervalMonths, entry.accountId, entry.categoryId,
+                    input.intervalMonths, entry.accountId, entry.categoryId, entry.sharedWith, userId, input.varies,
                 )
             }
         }
@@ -127,6 +128,32 @@ class RecurringService(private val database: Database) {
         execute("UPDATE recurring_rule SET posted_until = ? WHERE id = ?", current.iso, rule.id)
     }
 
+    /** Keeps the month pending, with the real amount instead of the plan. */
+    suspend fun saveBill(spaceId: String, ruleId: String, month: Month, input: MonthBillInput) {
+        requireValidAmount(input.amountCents)
+        requireValidDate(input.date)
+        if (CalendarDate.parse(input.date)?.month != month) throw ApiFailure(400, "Use uma data de ${month.label}")
+        database.transaction { c ->
+            c.requireDue(spaceId, ruleId, month)
+            val pending = c.pendingEntries(spaceId, month).find { it.id == ruleId } ?: throw ApiFailure(409, "Este lançamento não está mais pendente")
+            if (pending.onCard) throw ApiFailure(400, "No cartão, corrija o valor direto na fatura")
+            c.execute(
+                """
+                INSERT INTO recurring_bill (rule_id, month, amount_cents, due_on) VALUES (?, ?, ?, ?)
+                ON CONFLICT (rule_id, month) DO UPDATE SET amount_cents = excluded.amount_cents, due_on = excluded.due_on
+                """,
+                ruleId, month.iso, input.amountCents, input.date,
+            )
+        }
+    }
+
+    suspend fun deleteBill(spaceId: String, ruleId: String, month: Month) {
+        database.transaction { c ->
+            c.requireDue(spaceId, ruleId, month)
+            c.execute("DELETE FROM recurring_bill WHERE rule_id = ? AND month = ?", ruleId, month.iso)
+        }
+    }
+
     suspend fun skip(spaceId: String, ruleId: String, month: Month) = database.transaction { c ->
         c.requireDue(spaceId, ruleId, month)
         if (c.pendingEntries(spaceId, month).none { it.id == ruleId }) {
@@ -169,24 +196,56 @@ internal fun Connection.endRule(spaceId: String, id: String, from: Month): Int =
 
 /** What is due in the month and was not confirmed yet: the bills, and the rules that were not skipped. */
 internal fun Connection.pendingEntries(spaceId: String, month: Month): List<PendingEntry> =
+    asSeenFrom(spaceId, allPending(spaceId, month))
+
+/** With the accounts of everyone, so it stays inside the server. */
+internal fun Connection.allPending(spaceId: String, month: Month): List<PendingEntry> =
     (pendingRules(spaceId, month) + bills(spaceId, month)).sortedBy { it.entry.date }
 
 /**
  * Deleting a confirmed entry makes it pending again, except on a card. There, only the months that were not recorded
  * yet are expected.
  */
-private fun Connection.pendingRules(spaceId: String, month: Month): List<PendingEntry> = rules(
-    """
-    r.space_id = ? AND (r.last_month IS NULL OR r.last_month >= ?) AND NOT EXISTS (
-        SELECT 1 FROM recurring_occurrence o LEFT JOIN entry e ON e.id = o.entry_id
-        WHERE o.rule_id = r.id AND o.month = ? AND (o.entry_id IS NULL OR e.deleted_at IS NULL OR a.closing_day IS NOT NULL)
-    ) AND (a.closing_day IS NULL OR (a.archived_at IS NULL AND r.posted_until < ?))
-    """,
-    spaceId, month.iso, month.iso, month.iso,
-).filter { it.isDueIn(month) }.map { rule ->
-    val due = month.day(rule.firstDue().day)
-    PendingEntry(rule.id, repeats = true, rule.entry.copy(date = due.iso), rule.accountName, rule.categoryName, rule.onCard)
+private fun Connection.pendingRules(spaceId: String, month: Month): List<PendingEntry> {
+    val bills = monthBills(month)
+    return savedRules(
+        """
+        (r.space_id = ? OR r.shared_with = ?) AND (r.last_month IS NULL OR r.last_month >= ?) AND NOT EXISTS (
+            SELECT 1 FROM recurring_occurrence o LEFT JOIN entry e ON e.id = o.entry_id
+            WHERE o.rule_id = r.id AND o.month = ? AND (o.entry_id IS NULL OR e.deleted_at IS NULL OR a.closing_day IS NOT NULL)
+        ) AND (a.closing_day IS NULL OR (a.archived_at IS NULL AND r.posted_until < ?))
+        """,
+        spaceId, spaceId, month.iso, month.iso, month.iso,
+    ).filter { it.rule.isDueIn(month) }.map { saved ->
+        val rule = saved.rule
+        val bill = if (rule.onCard) null else bills[rule.id]
+        PendingEntry(
+            rule.id, saved.spaceId, repeats = true,
+            rule.entry.copy(
+                amountCents = bill?.amountCents ?: rule.entry.amountCents, date = bill?.date ?: month.day(rule.firstDue().day).iso,
+            ),
+            rule.accountName, rule.categoryName, rule.onCard, saved.createdBy,
+            isEstimate = rule.varies && !rule.onCard && bill == null,
+            plannedCents = bill?.let { rule.entry.amountCents },
+        )
+    }
 }
+
+/** By rule id. */
+private fun Connection.monthBills(month: Month): Map<String, MonthBillInput> =
+    query("SELECT rule_id, amount_cents, due_on FROM recurring_bill WHERE month = ?", month.iso) {
+        it.getString(1) to MonthBillInput(it.getLong(2), it.getString(3))
+    }.toMap()
+
+private const val RECENT_MONTHS = 3
+
+private fun Connection.recentAmounts(ruleId: String): List<Long> = query(
+    """
+    SELECT e.amount_cents FROM recurring_occurrence o JOIN entry e ON e.id = o.entry_id
+    WHERE o.rule_id = ? AND e.deleted_at IS NULL ORDER BY o.month DESC LIMIT $RECENT_MONTHS
+    """,
+    ruleId,
+) { it.getLong(1) }
 
 private fun RecurringRule.firstDue(): CalendarDate = checkNotNull(CalendarDate.parse(entry.date))
 
@@ -195,9 +254,14 @@ private fun RecurringRule.isDueIn(month: Month): Boolean {
     return elapsed >= 0 && elapsed % intervalMonths == 0
 }
 
-private fun Connection.rules(where: String, vararg values: Any?): List<RecurringRule> = query(
+/** A rule from before the sharing has nobody in [createdBy]. */
+private class SavedRule(val rule: RecurringRule, val spaceId: String, val createdBy: String?)
+
+private fun Connection.rules(where: String, vararg values: Any?): List<RecurringRule> = savedRules(where, *values).map { it.rule }
+
+private fun Connection.savedRules(where: String, vararg values: Any?): List<SavedRule> = query(
     """
-    SELECT r.id, r.kind, r.amount_cents, r.description, r.first_due_on, r.interval_months,
+    SELECT r.id, r.space_id, r.shared_with, r.created_by, r.kind, r.amount_cents, r.description, r.first_due_on, r.interval_months, r.varies,
         r.account_id, a.name AS account_name, r.category_id, c.name AS category_name, a.closing_day IS NOT NULL AS on_card
     FROM recurring_rule r JOIN account a ON a.id = r.account_id JOIN category c ON c.id = r.category_id
     WHERE $where
@@ -205,7 +269,7 @@ private fun Connection.rules(where: String, vararg values: Any?): List<Recurring
     """,
     *values,
 ) {
-    RecurringRule(
+    val rule = RecurringRule(
         id = it.getString("id"),
         entry = EntryInput(
             kind = EntryKind.valueOf(it.getString("kind")),
@@ -214,10 +278,13 @@ private fun Connection.rules(where: String, vararg values: Any?): List<Recurring
             date = it.getString("first_due_on"),
             accountId = it.getString("account_id"),
             categoryId = it.getString("category_id"),
+            sharedWith = it.getString("shared_with"),
         ),
         intervalMonths = it.getInt("interval_months"),
         accountName = it.getString("account_name"),
         categoryName = it.getString("category_name"),
         onCard = it.getInt("on_card") == 1,
+        varies = it.getInt("varies") == 1,
     )
+    SavedRule(rule, it.getString("space_id"), it.getString("created_by"))
 }

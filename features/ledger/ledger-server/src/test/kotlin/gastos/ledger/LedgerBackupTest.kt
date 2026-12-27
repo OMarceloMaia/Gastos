@@ -8,6 +8,7 @@ import gastos.contracts.CategoryLimit
 import gastos.contracts.ConfirmInput
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
+import gastos.contracts.MonthBillInput
 import gastos.contracts.RecurringInput
 import gastos.contracts.TransferInput
 import gastos.model.Month
@@ -46,7 +47,7 @@ class LedgerBackupTest {
             EntryInput(EntryKind.EXPENSE, cents, "Pão \"francês\"", "2026-12-20", account, category, installments, paid)
 
         ledger.saveAccount(space, card, AccountInput("Cartão", CardDays(3, 10)))
-        ledger.saveEntry(space, "ana", id(), input(1990))
+        ledger.saveEntry(space, "ana", id(), input(1990).copy(sharedWith = "shared"))
         ledger.saveEntry(space, "bia", id(), input(10000, card, installments = 7, paid = 2).copy(statementMonth = "2026-11"))
         ledger.saveEntry(space, "ana", id(), input(777).copy(description = "Apagado").also { deleted ->
             val gone = id()
@@ -61,13 +62,14 @@ class LedgerBackupTest {
 
         val (rent, internet, music) = List(3) { id() }
         listOf(rent to bank, internet to bank, music to card).forEach { (rule, account) ->
-            recurring.saveRule(space, rule, RecurringInput(input(5000, account), 1))
+            recurring.saveRule(space, "ana", rule, RecurringInput(input(5000, account).copy(sharedWith = "shared"), 1, varies = true))
         }
         recurring.confirm(space, "ana", rent, december, ConfirmInput(id(), input(5100)))
         recurring.skip(space, internet, december)
+        recurring.saveBill(space, rent, december.next(), MonthBillInput(5300, "2027-01-22"))
         recurring.endRule(space, internet, Month(2027, 2))
         recurring.postOnCards(space, "ana", december)
-        BillService(database).save(space, "bia", id(), input(4200).copy(date = "2026-12-30"))
+        BillService(database).save(space, "bia", id(), input(4200).copy(date = "2026-12-30", sharedWith = "shared"))
         BudgetService(database).saveBudget(space, december, BudgetInput(listOf(CategoryLimit(category, 80000))))
         BudgetService(database).saveBudget(space, Month(2027, 3), BudgetInput(emptyList()))
     }
@@ -78,7 +80,7 @@ class LedgerBackupTest {
         tables.associateWith { table ->
             val where = when (table) {
                 "entry_installment" -> "entry_id IN (SELECT id FROM entry WHERE space_id = ? AND deleted_at IS NULL)"
-                "recurring_occurrence" -> "rule_id IN (SELECT id FROM recurring_rule WHERE space_id = ?)"
+                "recurring_occurrence", "recurring_bill" -> "rule_id IN (SELECT id FROM recurring_rule WHERE space_id = ?)"
                 "entry", "transfer" -> "space_id = ? AND deleted_at IS NULL"
                 else -> "space_id = ?"
             }
@@ -91,7 +93,7 @@ class LedgerBackupTest {
     private suspend fun export(space: String = "home") = database.transaction { LedgerBackup.export(it, space) }
 
     private suspend fun restore(data: JsonElement, target: Database = database, space: String = "home", userId: (String) -> String = { it }) =
-        target.transaction { LedgerBackup.restore(it, space, data, userId) }
+        target.transaction { LedgerBackup.restore(it, space, data, "shared", userId) }
 
     @Test
     fun bringsEverythingBack() = runBlocking {
@@ -121,6 +123,7 @@ class LedgerBackupTest {
         assertEquals(before, rows(server, "new"))
         assertEquals(file, server.transaction { LedgerBackup.export(it, "new") })
         restore(file, server, "new") { "eve" }
+        assertTrue(LedgerService(server).month("shared", december).run { entries.size == 1 && pending.size == 1 })
         assertEquals(setOf("eve"), LedgerService(server).month("new", december).entries.map { it.createdBy }.toSet())
     }
 
@@ -146,7 +149,7 @@ class LedgerBackupTest {
     @Test
     fun opensAFileFromBeforeTheBills() = runBlocking {
         fill()
-        val old = export().toString().replace(Regex(",\"bills\":\\[[^]]*]"), "").replace("\"version\":2", "\"version\":1")
+        val old = export().toString().replace(Regex(",\"bills\":\\[[^]]*]"), "").replace("\"version\":3", "\"version\":1")
         assertTrue("bills" !in old)
         restore(Json.parseToJsonElement(old))
         assertEquals(5, database.transaction { c -> c.entries("e.space_id = 'home'") }.size)
@@ -172,6 +175,7 @@ class LedgerBackupTest {
             "{}", "[]", "{\"version\":1}",
             good.replace("\"amountCents\":1990", "\"amountCents\":-1990"),
             good.replace("\"date\":\"2026-12-20\"", "\"date\":\"2026-02-30\""),
+            good.replace("\"cents\":5300", "\"cents\":0"),
             good.replaceFirst("\"kind\":\"INCOME\"", "\"kind\":\"OTHER\""),
             good.replace("\"accounts\":[", "\"accounts\":[],\"unknown\":["),
             // An account that the file does not have could belong to another space.
@@ -183,7 +187,7 @@ class LedgerBackupTest {
             assertEquals(400, assertFailsWith<ApiFailure>(text.take(80)) { LedgerBackup.describe(data) }.status)
             assertEquals(400, assertFailsWith<ApiFailure> { restore(data) }.status)
         }
-        val newer = Json.parseToJsonElement(good.replace("\"version\":2", "\"version\":3"))
+        val newer = Json.parseToJsonElement(good.replace("\"version\":3", "\"version\":4"))
         assertTrue("versão mais nova" in assertFailsWith<ApiFailure> { LedgerBackup.describe(newer) }.message)
         assertEquals(before, rows(database, "home"))
     }

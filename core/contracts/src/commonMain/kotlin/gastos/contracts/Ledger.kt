@@ -44,11 +44,15 @@ data class EntryInput(
     val paidInstallments: Int = 0,
     /** Month of the statement with the first installment. When absent, it comes from the card days. */
     val statementMonth: String? = null,
+    /** The shared space in which this expense also shows up. Null keeps it private. */
+    val sharedWith: String? = null,
 )
 
+/** In a shared space, the account of what comes from another space is empty. */
 @Serializable
 data class Entry(
     val id: String,
+    val spaceId: String,
     val kind: EntryKind,
     val amountCents: Long,
     val description: String,
@@ -64,6 +68,7 @@ data class Entry(
     val statementMonth: String?,
     /** What this entry confirmed, when it came from a recurring rule such as rent. */
     val recurrence: Recurrence? = null,
+    val sharedWith: String? = null,
 ) {
     val isRecurring: Boolean get() = recurrence != null
 }
@@ -128,7 +133,7 @@ data class StatementSummary(
 )
 
 @Serializable
-data class StatementItem(val entry: Entry, val installment: Int, val amountCents: Long)
+data class StatementItem(val entry: Entry, val installment: Int, val amountCents: Long, val dueDate: String)
 
 @Serializable
 data class StatementView(
@@ -150,9 +155,16 @@ data class AccountBalance(val id: String, val name: String, val archived: Boolea
 @Serializable
 data class BalanceInput(val balanceCents: Long, val date: String)
 
-/** Something that repeats every [intervalMonths] months. The date in [entry] is the first due date. */
+/**
+ * Something that repeats every [intervalMonths] months. The date in [entry] is the first due date. When the amount
+ * [varies], as in a power bill, the one in [entry] is only a plan for the months whose bill did not arrive yet.
+ */
 @Serializable
-data class RecurringInput(val entry: EntryInput, val intervalMonths: Int)
+data class RecurringInput(val entry: EntryInput, val intervalMonths: Int, val varies: Boolean = false)
+
+/** The real amount and due date of a single month, before it is paid. The other months keep the plan. */
+@Serializable
+data class MonthBillInput(val amountCents: Long, val date: String)
 
 @Serializable
 data class RecurringRule(
@@ -162,6 +174,9 @@ data class RecurringRule(
     val accountName: String,
     val categoryName: String,
     val onCard: Boolean,
+    val varies: Boolean,
+    /** The last three amounts that were confirmed, the most recent first. */
+    val recentCents: List<Long> = emptyList(),
 )
 
 /**
@@ -171,12 +186,31 @@ data class RecurringRule(
 @Serializable
 data class PendingEntry(
     val id: String,
+    val spaceId: String,
     val repeats: Boolean,
     val entry: EntryInput,
     val accountName: String,
     val categoryName: String,
     val onCard: Boolean,
+    /** Always present in what is shared. */
+    val createdBy: String?,
+    /** The amount is still a plan, because the bill of the month did not arrive yet. */
+    val isEstimate: Boolean = false,
+    /** What the rule expected, when someone already informed the real bill of this month. */
+    val plannedCents: Long? = null,
 )
+
+/** What one person shares from a card, on the statement due in a month. It says nothing about the rest of the statement. */
+@Serializable
+data class SharedCard(
+    val createdBy: String,
+    val dueDate: String,
+    val items: List<StatementItem>,
+    /** Recurring purchases that will be on that statement. */
+    val expected: List<PendingEntry>,
+) {
+    val totalCents: Long get() = items.sumOf { it.amountCents } + expected.sumOf { it.entry.amountCents }
+}
 
 @Serializable
 data class ConfirmInput(val entryId: String, val entry: EntryInput)
@@ -291,6 +325,8 @@ data class ForecastView(
     val statements: List<StatementSummary>,
     /** What is already committed on the cards for the next six statements, all cards together. */
     val upcomingStatements: List<MonthTotal>,
+    /** Only in a shared space. */
+    val sharedCards: List<SharedCard>,
 )
 
 /** What counts in the month. A card purchase is here through the statement due in it, one installment at a time. */
@@ -304,6 +340,8 @@ data class MonthView(
     val statements: List<StatementView>,
     /** Due in the month and not confirmed yet, outside the cards. It is not part of the spending. */
     val pending: List<PendingEntry>,
+    /** Only in a shared space. */
+    val sharedCards: List<SharedCard>,
 )
 
 /** What a search found in every month. */

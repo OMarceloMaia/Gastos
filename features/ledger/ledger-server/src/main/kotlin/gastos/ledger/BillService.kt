@@ -27,19 +27,20 @@ class BillService(private val database: Database) {
             c.returnToBill(spaceId, id)
             val updated = c.execute(
                 """
-                UPDATE bill SET kind = ?, amount_cents = ?, description = ?, due_on = ?, account_id = ?, category_id = ?
+                UPDATE bill SET kind = ?, amount_cents = ?, description = ?, due_on = ?, account_id = ?, category_id = ?, shared_with = ?
                 WHERE id = ? AND space_id = ?
                 """,
-                bill.kind.name, bill.amountCents, bill.description, bill.date, bill.accountId, bill.categoryId, id, spaceId,
+                bill.kind.name, bill.amountCents, bill.description, bill.date, bill.accountId, bill.categoryId, bill.sharedWith, id, spaceId,
             )
             if (updated == 0) {
                 c.requireUnusedId("bill", id)
                 c.execute(
                     """
-                    INSERT INTO bill (id, space_id, kind, amount_cents, description, due_on, account_id, category_id, created_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO bill (id, space_id, kind, amount_cents, description, due_on, account_id, category_id, shared_with, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    id, spaceId, bill.kind.name, bill.amountCents, bill.description, bill.date, bill.accountId, bill.categoryId, userId,
+                    id, spaceId, bill.kind.name, bill.amountCents, bill.description, bill.date, bill.accountId, bill.categoryId,
+                    bill.sharedWith, userId,
                 )
             }
         }
@@ -74,17 +75,19 @@ class BillService(private val database: Database) {
     private fun notFound() = ApiFailure(404, "Esta conta não está mais pendente")
 }
 
+/** Also the ones shared with the space. */
 internal fun Connection.bills(spaceId: String, month: Month): List<PendingEntry> = query(
     """
     SELECT b.*, a.name AS account_name, c.name AS category_name
     FROM bill b JOIN account a ON a.id = b.account_id JOIN category c ON c.id = b.category_id
-    WHERE b.space_id = ? AND b.due_on >= ? AND b.due_on < ?
+    WHERE (b.space_id = ? OR b.shared_with = ?) AND b.due_on >= ? AND b.due_on < ?
     ORDER BY b.due_on, b.description
     """,
-    spaceId, month.iso, month.next().iso,
+    spaceId, spaceId, month.iso, month.next().iso,
 ) {
     PendingEntry(
         id = it.getString("id"),
+        spaceId = it.getString("space_id"),
         repeats = false,
         entry = EntryInput(
             kind = EntryKind.valueOf(it.getString("kind")),
@@ -93,9 +96,11 @@ internal fun Connection.bills(spaceId: String, month: Month): List<PendingEntry>
             date = it.getString("due_on"),
             accountId = it.getString("account_id"),
             categoryId = it.getString("category_id"),
+            sharedWith = it.getString("shared_with"),
         ),
         accountName = it.getString("account_name"),
         categoryName = it.getString("category_name"),
         onCard = false,
+        createdBy = it.getString("created_by"),
     )
 }

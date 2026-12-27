@@ -87,13 +87,15 @@ private fun BudgetMeter(budget: BudgetStatus) {
 @Composable
 private fun Figures(summary: SummaryView, budget: BudgetStatus, isWide: Boolean) {
     val expected = summary.incomeCents + summary.pendingIncomeCents - summary.expenseCents - summary.pendingExpenseCents
+    val isShared = LocalViewer.current.isShared
     val figures = buildList {
         if (budget.exists) {
             add(budget.perDayCents?.let { "Livre por dia" to it } ?: ((if (budget.leftCents < 0) "Passou" else "Sobrou") to abs(budget.leftCents)))
         }
-        if (isWide || !budget.exists) add("Receitas" to summary.incomeCents)
+        if (isShared) add("No cartão" to summary.cardCents)
+        if (!isShared && (isWide || !budget.exists)) add("Receitas" to summary.incomeCents)
         add("Contas a pagar" to summary.pendingExpenseCents)
-        add("Saldo previsto" to expected)
+        if (!isShared) add("Saldo previsto" to expected)
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         figures.forEach { (label, cents) -> Figure(label, cents, Modifier.weight(1f)) }
@@ -161,6 +163,10 @@ fun SummaryBody(
     onCategory: (categoryId: String) -> Unit,
     onBudget: () -> Unit,
 ) {
+    if (LocalViewer.current.isShared && summary.categories.isEmpty()) {
+        Text("Aqui aparece todo gasto do espaço Pessoal que tiver a tag Casa, o seu e o de quem mora com você.")
+        return
+    }
     TwoColumns(
         isWide,
         first = { CategoriesSection(summary, month, onCategory, onBudget) },

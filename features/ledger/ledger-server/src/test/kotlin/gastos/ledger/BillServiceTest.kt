@@ -117,7 +117,7 @@ class BillServiceTest {
         val rule = id()
         val entry = id()
         val recurring = RecurringService(database)
-        recurring.saveRule("home", rule, RecurringInput(input(), 1))
+        recurring.saveRule("home", "ana", rule, RecurringInput(input(), 1))
         recurring.confirm("home", "ana", rule, december, ConfirmInput(entry, input()))
         failure(400) { service.save("home", "ana", entry, input()) }
         assertEquals(listOf(8000L, 8000L), numbers().take(2))

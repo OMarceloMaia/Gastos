@@ -25,6 +25,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +64,8 @@ import kotlinx.coroutines.launch
 
 private sealed interface Page {
     data object MonthPage : Page
-    data class FormPage(val mode: FormMode, val back: Page = MonthPage) : Page
+    /** Without a [spaceId], it is about the personal space. */
+    data class FormPage(val mode: FormMode, val back: Page = MonthPage, val spaceId: String? = null) : Page
     data class TransferPage(val transfer: Transfer?, val back: Page = MonthPage) : Page
     data object AccountsPage : Page
     data object RecurringPage : Page
@@ -84,11 +86,14 @@ private class Loaded(
     val forecast: ForecastView,
     val forecastDays: Int,
     val outlook: OutlookView,
-    val balances: List<AccountBalance>,
+    val own: OwnSpace,
 )
 
+/** Where new entries go: the space of the person, even while the shared one is on the screen. */
+private class OwnSpace(val id: String, val name: String, val options: LedgerOptions, val balances: List<AccountBalance>)
+
 /** What the month shows. The leaving content keeps its own data while the next one comes in. */
-private class MonthContent(val tab: MonthTab, val span: ForecastSpan, val data: Loaded) {
+private class MonthContent(val tab: MonthTab, val span: ForecastSpan, val data: Loaded, val viewer: Viewer) {
     private val part = if (tab == MonthTab.FORECAST) span.ordinal else 0
 
     /** The forecast is the same for every month. */
@@ -129,6 +134,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                 }
             }
             val space = spaceId ?: spaces.first().id
+            val personal = spaces.find { it.kind == SpaceKind.PERSONAL } ?: spaces.first()
             val today = platform.today()
             val days = forecastDays
             loaded = coroutineScope {
@@ -137,10 +143,11 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                 val summary = async { api.summary(space, month) }
                 val forecast = async { api.forecast(space, today, days) }
                 val outlook = async { api.outlook(space, today) }
-                val balances = async { api.balances(space, today) }
+                val ownOptions = if (personal.id == space) options else async { api.options(personal.id) }
+                val balances = async { api.balances(personal.id, today) }
                 Loaded(
                     space, month, options.await(), view.await(), summary.await(), forecast.await(), days,
-                    outlook.await(), balances.await(),
+                    outlook.await(), OwnSpace(personal.id, personal.name, ownOptions.await(), balances.await()),
                 )
             }
         } catch (e: CancellationException) {
@@ -151,6 +158,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
     }
 
     val space = spaces.find { it.id == (spaceId ?: spaces.firstOrNull()?.id) }
+    val home = spaces.find { it.kind == SpaceKind.SHARED }
+    val ownViewer = Viewer(spaceIds = spaces.map { it.id }.toSet(), tags = listOfNotNull(home).associate { it.id to it.name })
+    val sharedViewer = Viewer(isShared = true, names = users.associate { it.id to it.name }, spaceIds = spaces.map { it.id }.toSet())
     // While another month loads, the previous one stays on the screen. After an error it would be misleading.
     val current = loaded?.takeIf { it.spaceId == space?.id && (it.month == month || loadError == null) }
 
@@ -190,17 +200,19 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         }
     }
 
-    fun confirmAsPlanned(pending: PendingEntry, shown: Loaded) {
+    fun confirmAsPlanned(pending: PendingEntry) {
         val due = pending.dueMonth ?: return
         val id = confirmationIds.getOrPut("${pending.id}/${due.iso}") { newId() }
         runner.run {
             try {
+                val target = pending.spaceId
+                val entry = api.complete(pending).entry
                 if (pending.repeats) {
-                    api.confirmRecurring(shown.spaceId, pending.id, due, ConfirmInput(id, pending.entry))
-                    offerUndo("Lançamento confirmado") { api.deleteEntry(shown.spaceId, id) }
+                    api.confirmRecurring(target, pending.id, due, ConfirmInput(id, entry))
+                    offerUndo("Lançamento confirmado") { api.deleteEntry(target, id) }
                 } else {
-                    api.confirmBill(shown.spaceId, pending.id, pending.entry)
-                    offerUndo("Lançamento confirmado") { api.saveBill(shown.spaceId, pending.id, pending.entry) }
+                    api.confirmBill(target, pending.id, entry)
+                    offerUndo("Lançamento confirmado") { api.saveBill(target, pending.id, entry) }
                 }
             } finally {
                 // Also after an error, because someone else may have confirmed it first.
@@ -213,8 +225,12 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         onAccounts = { page = Page.AccountsPage },
         onRecurring = { page = Page.RecurringPage },
         onCards = { page = Page.CardsPage },
-        onOpenPending = { pending -> pending.dueMonth?.let { page = Page.FormPage(FormMode.ConfirmPending(pending, it)) } },
-        onConfirm = { pending -> current?.let { confirmAsPlanned(pending, it) } },
+        onOpenPending = { pending ->
+            pending.dueMonth?.let { due ->
+                runner.run { page = Page.FormPage(FormMode.ConfirmPending(api.complete(pending), due), spaceId = pending.spaceId) }
+            }
+        },
+        onConfirm = { pending -> confirmAsPlanned(pending) },
         onOpenStatement = { statement ->
             Month.parse(statement.month)?.let { page = Page.StatementPage(statement.cardId, it, Page.MonthPage) }
         },
@@ -235,7 +251,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                 when (val shown = page) {
                     Page.MonthPage -> {
                         Column(Modifier.fillMaxSize().verticalScroll(scrolls.getValue(tab)), horizontalAlignment = Alignment.CenterHorizontally) {
-                            val view = current?.let { MonthContent(tab, span, it) }
+                            val view = current?.let { MonthContent(tab, span, it, if (it.spaceId == home?.id) sharedViewer else ownViewer) }
                             Panel(
                                 header = {
                                     MonthHeader(
@@ -268,22 +284,24 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 }
                                 if (view != null) {
                                     SlidingContent(view, { it.key }, { it.order }) { shownView ->
-                                        val data = shownView.data
-                                        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(20.dp)) {
-                                            when (shownView.tab) {
-                                                MonthTab.SUMMARY -> SummaryPanel(data.summary, data.month, platform.today(), isWide) {
-                                                    page = Page.BudgetPage(data.month)
+                                        CompositionLocalProvider(LocalViewer provides shownView.viewer) {
+                                            val data = shownView.data
+                                            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(20.dp)) {
+                                                when (shownView.tab) {
+                                                    MonthTab.SUMMARY -> SummaryPanel(data.summary, data.month, platform.today(), isWide) {
+                                                        page = Page.BudgetPage(data.month)
+                                                    }
+                                                    MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
+                                                        OutlookPanel(data.outlook, outlookMonth, isWide) { outlookMonth = it }
+                                                    } else {
+                                                        ForecastPanel(
+                                                            data.forecast, data.forecastDays, platform.today(), forecastActions.onAccounts,
+                                                        )
+                                                    }
+                                                    MonthTab.ENTRIES -> EntriesPanel(
+                                                        data.view, data.month, platform.today(), isWide, filter,
+                                                    ) { filter = it }
                                                 }
-                                                MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
-                                                    OutlookPanel(data.outlook, outlookMonth, isWide) { outlookMonth = it }
-                                                } else {
-                                                    ForecastPanel(
-                                                        data.forecast, data.forecastDays, platform.today(), forecastActions.onAccounts,
-                                                    )
-                                                }
-                                                MonthTab.ENTRIES -> EntriesPanel(
-                                                    data.view, data.month, platform.today(), isWide, filter,
-                                                ) { filter = it }
                                             }
                                         }
                                     }
@@ -302,41 +320,44 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 ErrorText(runner.error)
                                 if (view != null) {
                                     SlidingContent(view, { it.key }, { it.order }) { shownView ->
-                                        val data = shownView.data
-                                        when (shownView.tab) {
-                                            MonthTab.SUMMARY -> SummaryBody(
-                                                data.summary, data.month, isWide,
-                                                onMonth = { month = it },
-                                                onCategory = {
-                                                    filter = EntriesFilter(categoryId = it)
-                                                    tab = MonthTab.ENTRIES
-                                                },
-                                                onBudget = { page = Page.BudgetPage(data.month) },
-                                            )
-                                            MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
-                                                OutlookBody(
-                                                    data.outlook, outlookMonth, isWide,
-                                                    forecastActions.onAccounts, forecastActions.onRecurring,
+                                        CompositionLocalProvider(LocalViewer provides shownView.viewer) {
+                                            val data = shownView.data
+                                            when (shownView.tab) {
+                                                MonthTab.SUMMARY -> SummaryBody(
+                                                    data.summary, data.month, isWide,
+                                                    onMonth = { month = it },
+                                                    onCategory = {
+                                                        filter = EntriesFilter(categoryId = it)
+                                                        tab = MonthTab.ENTRIES
+                                                    },
+                                                    onBudget = { page = Page.BudgetPage(data.month) },
                                                 )
-                                            } else {
-                                                ForecastBody(data.forecast, data, platform.today(), isWide, !runner.running, forecastActions)
+                                                MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
+                                                    OutlookBody(
+                                                        data.outlook, outlookMonth, isWide,
+                                                        forecastActions.onAccounts, forecastActions.onRecurring,
+                                                    )
+                                                } else {
+                                                    ForecastBody(data.forecast, data, platform.today(), isWide, !runner.running, forecastActions)
+                                                }
+                                                MonthTab.ENTRIES -> EntriesBody(
+                                                    view = data.view,
+                                                    found = found,
+                                                    options = data.options,
+                                                    month = data.month,
+                                                    today = platform.today(),
+                                                    isWide = isWide,
+                                                    filter = filter,
+                                                    onFilter = { filter = it },
+                                                    onOpen = { entry ->
+                                                        runner.run { page = Page.FormPage(FormMode.EditEntry(api.complete(entry)), spaceId = entry.spaceId) }
+                                                    },
+                                                    onOpenTransfer = { page = Page.TransferPage(it) },
+                                                    version = data,
+                                                    canConfirm = !runner.running,
+                                                    forecastActions = forecastActions,
+                                                )
                                             }
-                                            MonthTab.ENTRIES -> EntriesBody(
-                                                view = data.view,
-                                                found = found,
-                                                options = data.options,
-                                                names = if (space?.kind == SpaceKind.SHARED) users.associate { it.id to it.name } else emptyMap(),
-                                                month = data.month,
-                                                today = platform.today(),
-                                                isWide = isWide,
-                                                filter = filter,
-                                                onFilter = { filter = it },
-                                                onOpen = { page = Page.FormPage(FormMode.EditEntry(it)) },
-                                                onOpenTransfer = { page = Page.TransferPage(it) },
-                                                version = data,
-                                                canConfirm = !runner.running,
-                                                forecastActions = forecastActions,
-                                            )
                                         }
                                     }
                                 }
@@ -353,15 +374,16 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 Modifier.align(Alignment.BottomCenter),
                             )
                             QuickEntry(
-                                isEntering, current.options, platform.today(), isWide, quickRunner,
+                                isEntering, current.own.options, home, startsShared = current.spaceId == home?.id,
+                                platform.today(), isWide, quickRunner,
                                 onSave = { id, input ->
                                     quickRunner.run {
-                                        api.saveEntry(current.spaceId, id, input)
+                                        api.saveEntry(current.own.id, id, input)
                                         isEntering = false
                                         refresh++
-                                        val statement = current.options.accounts.find { it.id == input.accountId }?.let { statementFor(it, input.date) }
+                                        val statement = current.own.options.accounts.find { it.id == input.accountId }?.let { statementFor(it, input.date) }
                                         val place = statement?.let { " na fatura de ${it.name}" }.orEmpty()
-                                        offerUndo("Lançado$place: ${Money(input.amountCents).format()}") { api.deleteEntry(current.spaceId, id) }
+                                        offerUndo("Lançado$place: ${Money(input.amountCents).format()}") { api.deleteEntry(current.own.id, id) }
                                     }
                                 },
                                 onMore = {
@@ -383,8 +405,14 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     }
                     is Page.FormPage -> if (current != null) {
                         PageColumn {
+                            val isOwn = shown.spaceId == null || shown.spaceId == current.own.id
                             EntryForm(
-                                api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.mode,
+                                api, platform,
+                                spaceName = if (isOwn) current.own.name else space?.name.orEmpty(),
+                                spaceId = if (isOwn) current.own.id else current.spaceId,
+                                options = if (isOwn) current.own.options else current.options,
+                                home = home.takeIf { isOwn },
+                                mode = shown.mode,
                                 onDone = { goTo(shown.back) },
                                 onUndoable = { message, undo ->
                                     goTo(shown.back)
@@ -398,7 +426,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     is Page.TransferPage -> if (current != null) {
                         PageColumn {
                             TransferForm(
-                                api, platform, space?.name.orEmpty(), current.spaceId, current.options, shown.transfer,
+                                api, platform, current.own.name, current.own.id, current.own.options, shown.transfer,
                                 onDone = { goTo(shown.back) },
                                 onUndoable = { message, undo ->
                                     goTo(shown.back)
@@ -412,7 +440,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     Page.AccountsPage -> if (current != null) {
                         PageColumn {
                             AccountsPage(
-                                api, platform, space?.name.orEmpty(), current.spaceId, current.balances,
+                                api, platform, current.own.name, current.own.id, current.own.balances,
                                 onChanged = { refresh++ },
                                 onTransfer = { page = Page.TransferPage(null, back = Page.AccountsPage) },
                                 onBack = { goTo(Page.MonthPage) },
@@ -423,7 +451,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     Page.CardsPage -> if (current != null) {
                         PageColumn {
                             CardsPage(
-                                api, platform, space?.name.orEmpty(), current.spaceId, refresh,
+                                api, platform, current.own.name, current.own.id, refresh,
                                 onChanged = { refresh++ },
                                 onOpen = { cardId, statement -> page = Page.StatementPage(cardId, statement, Page.CardsPage) },
                                 onBack = { goTo(Page.MonthPage) },
@@ -432,9 +460,9 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         }
                     }
                     is Page.StatementPage -> if (current != null) {
-                        PageColumn {
+                        PageColumn(ownViewer) {
                             StatementPage(
-                                api, platform.today(), current.spaceId, shown.cardId, shown.month, refresh,
+                                api, platform.today(), current.own.id, shown.cardId, shown.month, refresh,
                                 onMonth = { page = shown.copy(month = it) },
                                 onOpenEntry = { page = Page.FormPage(FormMode.EditEntry(it), back = shown) },
                                 onOpenExpected = { pending ->
@@ -449,7 +477,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     is Page.PaymentPage -> if (current != null) {
                         PageColumn {
                             PaymentForm(
-                                api, platform, current.spaceId, current.options, shown.payment,
+                                api, platform, current.own.id, current.own.options, shown.payment,
                                 onDone = { goTo(shown.back) },
                                 onUndoable = { message, undo ->
                                     goTo(shown.back)
@@ -460,19 +488,19 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                         }
                     }
                     Page.RecurringPage -> if (current != null) {
-                        PageColumn {
+                        PageColumn(ownViewer) {
                             RecurringPage(
-                                api, space?.name.orEmpty(), current.spaceId, refresh,
+                                api, current.own.name, current.own.id, refresh,
                                 onOpen = { page = Page.FormPage(it, back = Page.RecurringPage) },
                                 onBack = { goTo(Page.MonthPage) },
                                 onSessionEnded = onLoggedOut,
                             )
                         }
                     }
-                    Page.SettingsPage -> if (current != null) {
+                    Page.SettingsPage -> if (current != null && space != null) {
                         PageColumn {
                             SettingsPage(
-                                api, platform, user, space?.name.orEmpty(), current.spaceId, current.options, restoreUndo,
+                                api, platform, user, current.own.name, current.own.id, current.own.options, space, restoreUndo,
                                 onRestored = {
                                     restoreUndo = it
                                     // It may point to accounts and categories that are gone.
@@ -492,7 +520,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 }
 
 fun Entry.toInput() = EntryInput(
-    kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth,
+    kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth, sharedWith,
 )
 
 /** Where a purchase goes when nobody chooses the statement. Null when the account is not a card. */
@@ -504,12 +532,14 @@ fun statementFor(account: Account, date: String): Month? {
 private val PendingEntry.dueMonth: Month? get() = CalendarDate.parse(entry.date)?.month
 
 @Composable
-private fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
+private fun PageColumn(viewer: Viewer = Viewer(), content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp), content = content)
+        CompositionLocalProvider(LocalViewer provides viewer) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp), content = content)
+        }
     }
 }
 

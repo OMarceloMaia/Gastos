@@ -17,9 +17,9 @@ class OutlookService(private val database: Database) {
 
     suspend fun outlook(spaceId: String, today: CalendarDate): OutlookView = database.transaction { c ->
         val current = today.month
-        val onCards = c.statementItems("e.space_id = ? AND i.statement_month > ?", spaceId, current.iso)
+        val onCards = c.visibleItems(spaceId, "i.statement_month > ?", current.iso)
         val installments = onCards.filter { it.entry.installments > 1 && it.entry.kind == EntryKind.EXPENSE }
-        val outside = c.entries("e.space_id = ? AND a.closing_day IS NULL AND e.occurred_on >= ?", spaceId, current.next().iso)
+        val outside = c.visibleEntries(spaceId, "a.closing_day IS NULL AND e.occurred_on >= ?", current.next().iso)
         val usual = c.usualSpending(spaceId, current, onCard = false)
         val usualOnCards = c.usualSpending(spaceId, current, onCard = true)
         OutlookView(
@@ -30,7 +30,7 @@ class OutlookService(private val database: Database) {
             estimateMonths = maxOf(usual.months, usualOnCards.months),
             months = (1..MONTHS).map { current + it }.map { month ->
                 val expected = c.pendingEntries(spaceId, month).filterNot { it.onCard } +
-                    c.cards(spaceId).flatMap { (card, _) -> c.expectedOnCard(spaceId, card, month) }
+                    c.cardsBehind(spaceId).flatMap { card -> c.expectedOnCard(spaceId, card, month) }
                 val dated = outside.filter { it.date.startsWith(month.iso) }
                 val statement = onCards.filter { it.statementMonth() == month }
                 fun total(kind: EntryKind) = expected.filter { it.entry.kind == kind }.sumOf { it.entry.amountCents } +
@@ -69,27 +69,27 @@ class OutlookService(private val database: Database) {
             query(
                 """
                 SELECT MIN(i.statement_month) FROM entry_installment i JOIN entry e ON e.id = i.entry_id
-                WHERE e.space_id = ? AND e.deleted_at IS NULL
+                WHERE (e.space_id = ? OR e.shared_with = ?) AND e.deleted_at IS NULL
                 """,
-                spaceId,
+                spaceId, spaceId,
             ) { it.getString(1) }.single()?.let(Month::parse)
         } else {
             query(
                 """
                 SELECT MIN(e.occurred_on) FROM entry e JOIN account a ON a.id = e.account_id
-                WHERE e.space_id = ? AND a.closing_day IS NULL AND e.deleted_at IS NULL
+                WHERE (e.space_id = ? OR e.shared_with = ?) AND a.closing_day IS NULL AND e.deleted_at IS NULL
                 """,
-                spaceId,
+                spaceId, spaceId,
             ) { it.getString(1) }.single()?.let(CalendarDate::parse)?.month
         } ?: return Usual(0L, 0)
 
         fun variable(from: Month, until: Month): Long = if (onCard) {
-            statementItems(
-                "e.space_id = ? AND i.statement_month >= ? AND i.statement_month < ?", spaceId, from.iso, until.iso,
+            visibleItems(
+                spaceId, "i.statement_month >= ? AND i.statement_month < ?", from.iso, until.iso,
             ).filter { it.entry.isVariable }.sumOf { it.amountCents }
         } else {
-            entries(
-                "e.space_id = ? AND a.closing_day IS NULL AND e.occurred_on >= ? AND e.occurred_on < ?", spaceId, from.iso, until.iso,
+            visibleEntries(
+                spaceId, "a.closing_day IS NULL AND e.occurred_on >= ? AND e.occurred_on < ?", from.iso, until.iso,
             ).filter { it.isVariable }.sumOf { it.amountCents }
         }
 

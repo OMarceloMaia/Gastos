@@ -32,9 +32,10 @@ interface SpaceBackup {
 
     /**
      * Replaces everything that the feature keeps in the space, inside the caller's transaction. The file may come from
-     * another server, so [userId] finds who a user of the file is on this one.
+     * another server, so [userId] finds who a user of the file is on this one, and [sharedSpaceId] is where the shared
+     * items show up here.
      */
-    fun restore(connection: Connection, spaceId: String, data: JsonElement, userId: (String) -> String)
+    fun restore(connection: Connection, spaceId: String, data: JsonElement, sharedSpaceId: String?, userId: (String) -> String)
 }
 
 class ServerContext(

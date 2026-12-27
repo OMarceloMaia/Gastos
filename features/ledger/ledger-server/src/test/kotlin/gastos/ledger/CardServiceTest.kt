@@ -173,7 +173,7 @@ class CardServiceTest {
         val recurring = RecurringService(database)
         val rule = id()
         val first = purchase(3990)
-        recurring.saveRule("home", rule, RecurringInput(first, 1))
+        recurring.saveRule("home", "ana", rule, RecurringInput(first, 1))
         recurring.confirm("home", "ana", rule, december, ConfirmInput(id(), first))
         recurring.postOnCards("home", "bia", december)
         recurring.postOnCards("home", "bia", december)
@@ -199,7 +199,7 @@ class CardServiceTest {
         recurring.postOnCards("home", "bia", january)
         assertEquals(0L, total(february))
         assertEquals(3990L, total(Month(2027, 3)))
-        failure(400) { recurring.saveRule("home", id(), RecurringInput(purchase(3990, installments = 2), 1)) }
+        failure(400) { recurring.saveRule("home", "ana", id(), RecurringInput(purchase(3990, installments = 2), 1)) }
     }
 
     @Test
@@ -207,7 +207,7 @@ class CardServiceTest {
         ledger.options("home")
         createCard()
         val recurring = RecurringService(database)
-        recurring.saveRule("home", id(), RecurringInput(purchase(3990), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(purchase(3990), 1))
         recurring.postOnCards("home", "ana", december)
         recurring.postOnCards("home", "ana", Month(2027, 3))
         assertEquals(listOf(0, 1, 1, 1, 1, 0), (0..5).map { service.statement("home", card, december + it).items.size })
@@ -219,7 +219,7 @@ class CardServiceTest {
         createCard()
         val recurring = RecurringService(database)
         val rule = id()
-        recurring.saveRule("home", rule, RecurringInput(purchase(3990, date = "2025-01-15"), 1))
+        recurring.saveRule("home", "ana", rule, RecurringInput(purchase(3990, date = "2025-01-15"), 1))
         recurring.postOnCards("home", "ana", december)
         assertTrue(service.statement("home", card, december).items.isEmpty())
         assertEquals(listOf("2026-12-15"), service.statement("home", card, january).items.map { it.entry.date })

@@ -27,8 +27,8 @@ import java.time.Instant
  * meaning. A new one needs a default value, for the files that do not have it, and a new [VERSION].
  */
 object LedgerBackup : SpaceBackup {
-    /** 2 added the bills. */
-    private const val VERSION = 2
+    /** 2 added the bills, and 3 what is shared and the amounts that vary. */
+    private const val VERSION = 3
 
     override fun export(connection: Connection, spaceId: String): JsonElement =
         Json.encodeToJsonElement(connection.read(spaceId))
@@ -46,10 +46,10 @@ object LedgerBackup : SpaceBackup {
         )
     }
 
-    override fun restore(connection: Connection, spaceId: String, data: JsonElement, userId: (String) -> String) {
+    override fun restore(connection: Connection, spaceId: String, data: JsonElement, sharedSpaceId: String?, userId: (String) -> String) {
         val content = parse(data)
         connection.clear(spaceId)
-        connection.write(spaceId, content, userId)
+        connection.write(spaceId, content, sharedSpaceId, userId)
     }
 
     private fun counted(count: Int, one: String, many: String): String? =
@@ -107,6 +107,7 @@ object LedgerBackup : SpaceBackup {
         }
         entries.forEach { entry ->
             checkEntry(entry.toInput())
+            require(!entry.shared || entry.kind == EntryKind.EXPENSE)
             require((entry.statementMonth != null) == accountsById.getValue(entry.accountId).isCard)
             Instant.parse(entry.createdAt)
             Instant.parse(entry.updatedAt)
@@ -125,13 +126,21 @@ object LedgerBackup : SpaceBackup {
         rules.forEach { rule ->
             checkEntry(EntryInput(rule.kind, rule.amountCents, rule.description, rule.firstDueOn, rule.accountId, rule.categoryId))
             require(rule.intervalMonths in 1..12)
+            require(!rule.shared || (rule.kind == EntryKind.EXPENSE && rule.createdBy != null))
             (listOfNotNull(rule.lastMonth, rule.postedUntil) + rule.months.map { it.month }).forEach { requireNotNull(Month.parse(it)) }
             require(rule.months.distinctBy { it.month }.size == rule.months.size)
             require(rule.months.all { it.entryId == null || it.entryId in entryIds })
+            require(rule.bills.distinctBy { it.month }.size == rule.bills.size)
+            rule.bills.forEach { bill ->
+                requireValidAmount(bill.cents)
+                requireValidDate(bill.dueOn)
+                require(bill.dueOn.startsWith("${bill.month}-"))
+            }
         }
         bills.forEach { bill ->
             checkEntry(EntryInput(bill.kind, bill.amountCents, bill.description, bill.dueOn, bill.accountId, bill.categoryId))
             require(!accountsById.getValue(bill.accountId).isCard)
+            require(!bill.shared || bill.kind == EntryKind.EXPENSE)
         }
         budgets.forEach { budget ->
             requireValidMonth(budget.from)
@@ -164,6 +173,7 @@ object LedgerBackup : SpaceBackup {
                 it.getString("occurred_on"), it.getString("account_id"), it.getString("category_id"),
                 it.getString("created_by"), it.getString("created_at"), it.getString("updated_at"),
                 it.getInt("installments"), it.getInt("paid_installments"), it.getString("statement_month"),
+                it.getString("shared_with") != null,
             )
         },
         transfers = query("SELECT * FROM transfer WHERE space_id = ? AND deleted_at IS NULL ORDER BY occurred_on, created_at, id", spaceId) {
@@ -174,11 +184,14 @@ object LedgerBackup : SpaceBackup {
             )
         },
         rules = occurrences(spaceId).let { months ->
+            val bills = monthBills(spaceId)
             query("SELECT * FROM recurring_rule WHERE space_id = ? ORDER BY first_due_on, id", spaceId) {
                 SavedRule(
                     it.getString("id"), EntryKind.valueOf(it.getString("kind")), it.getLong("amount_cents"), it.getString("description"),
                     it.getString("first_due_on"), it.getInt("interval_months"), it.getString("account_id"), it.getString("category_id"),
                     it.getString("last_month"), it.getString("posted_until"), months[it.getString("id")].orEmpty(),
+                    it.getString("shared_with") != null, it.getString("created_by"),
+                    it.getInt("varies") == 1, bills[it.getString("id")].orEmpty(),
                 )
             }
         },
@@ -192,6 +205,7 @@ object LedgerBackup : SpaceBackup {
             SavedBill(
                 it.getString("id"), EntryKind.valueOf(it.getString("kind")), it.getLong("amount_cents"), it.getString("description"),
                 it.getString("due_on"), it.getString("account_id"), it.getString("category_id"), it.getString("created_by"),
+                it.getString("shared_with") != null,
             )
         },
     )
@@ -208,7 +222,16 @@ object LedgerBackup : SpaceBackup {
         spaceId,
     ) { it.getString("rule_id") to SavedMonth(it.getString("month"), it.getString("entry_id")) }.groupBy({ it.first }, { it.second })
 
+    private fun Connection.monthBills(spaceId: String): Map<String, List<SavedMonthBill>> = query(
+        """
+        SELECT b.rule_id, b.month, b.amount_cents, b.due_on FROM recurring_bill b JOIN recurring_rule r ON r.id = b.rule_id
+        WHERE r.space_id = ? ORDER BY b.month
+        """,
+        spaceId,
+    ) { it.getString(1) to SavedMonthBill(it.getString(2), it.getLong(3), it.getString(4)) }.groupBy({ it.first }, { it.second })
+
     private fun Connection.clear(spaceId: String) {
+        execute("DELETE FROM recurring_bill WHERE rule_id IN (SELECT id FROM recurring_rule WHERE space_id = ?)", spaceId)
         execute("DELETE FROM recurring_occurrence WHERE rule_id IN (SELECT id FROM recurring_rule WHERE space_id = ?)", spaceId)
         execute("DELETE FROM entry_installment WHERE entry_id IN (SELECT id FROM entry WHERE space_id = ?)", spaceId)
         // The order matters: each table points to the next ones.
@@ -217,7 +240,7 @@ object LedgerBackup : SpaceBackup {
         }
     }
 
-    private fun Connection.write(spaceId: String, content: Content, userId: (String) -> String) {
+    private fun Connection.write(spaceId: String, content: Content, sharedSpaceId: String?, userId: (String) -> String) {
         content.accounts.forEach {
             requireFreeId("account", it.id)
             execute(
@@ -240,11 +263,12 @@ object LedgerBackup : SpaceBackup {
             execute(
                 """
                 INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id, category_id,
-                    installments, paid_installments, statement_month, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    installments, paid_installments, statement_month, shared_with, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 it.id, spaceId, it.kind.name, it.amountCents, it.description, it.date, it.accountId, it.categoryId,
-                it.installments, it.paidInstallments, it.statementMonth, userId(it.createdBy), it.createdAt, it.updatedAt,
+                it.installments, it.paidInstallments, it.statementMonth, sharedSpaceId.takeIf { _ -> it.shared },
+                userId(it.createdBy), it.createdAt, it.updatedAt,
             )
             it.statementMonth?.let(Month::parse)?.let { month -> addInstallments(it.id, it.toInput(), month) }
         }
@@ -265,22 +289,31 @@ object LedgerBackup : SpaceBackup {
             execute(
                 """
                 INSERT INTO recurring_rule (id, space_id, kind, amount_cents, description, first_due_on, interval_months,
-                    account_id, category_id, last_month, posted_until)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    account_id, category_id, last_month, posted_until, shared_with, created_by, varies)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rule.id, spaceId, rule.kind.name, rule.amountCents, rule.description, rule.firstDueOn, rule.intervalMonths,
                 rule.accountId, rule.categoryId, rule.lastMonth, rule.postedUntil,
+                sharedSpaceId.takeIf { rule.shared }, rule.createdBy?.let(userId), rule.varies,
             )
             rule.months.forEach { setOccurrence(rule.id, checkNotNull(Month.parse(it.month)), it.entryId) }
+            rule.bills.forEach {
+                execute(
+                    "INSERT INTO recurring_bill (rule_id, month, amount_cents, due_on) VALUES (?, ?, ?, ?)",
+                    rule.id, it.month, it.cents, it.dueOn,
+                )
+            }
         }
         content.bills.forEach {
             requireFreeId("bill", it.id)
             execute(
                 """
-                INSERT INTO bill (id, space_id, kind, amount_cents, description, due_on, account_id, category_id, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bill (id, space_id, kind, amount_cents, description, due_on, account_id, category_id,
+                    shared_with, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                it.id, spaceId, it.kind.name, it.amountCents, it.description, it.dueOn, it.accountId, it.categoryId, userId(it.createdBy),
+                it.id, spaceId, it.kind.name, it.amountCents, it.description, it.dueOn, it.accountId, it.categoryId,
+                sharedSpaceId.takeIf { _ -> it.shared }, userId(it.createdBy),
             )
         }
         content.budgets.forEach { budget ->
@@ -359,6 +392,7 @@ object LedgerBackup : SpaceBackup {
         val installments: Int = 1,
         val paidInstallments: Int = 0,
         val statementMonth: String? = null,
+        val shared: Boolean = false,
     )
 
     @Serializable
@@ -388,6 +422,10 @@ object LedgerBackup : SpaceBackup {
         val lastMonth: String? = null,
         val postedUntil: String? = null,
         val months: List<SavedMonth> = emptyList(),
+        val shared: Boolean = false,
+        val createdBy: String? = null,
+        val varies: Boolean = false,
+        val bills: List<SavedMonthBill> = emptyList(),
     )
 
     @Serializable
@@ -400,11 +438,16 @@ object LedgerBackup : SpaceBackup {
         val accountId: String,
         val categoryId: String,
         val createdBy: String,
+        val shared: Boolean = false,
     )
 
     /** A month without an entry was skipped. */
     @Serializable
     private class SavedMonth(val month: String, val entryId: String? = null)
+
+    /** The real bill of a month, informed before it was paid. */
+    @Serializable
+    private class SavedMonthBill(val month: String, val cents: Long, val dueOn: String)
 
     @Serializable
     private class SavedBudget(val from: String, val limits: List<SavedLimit>)

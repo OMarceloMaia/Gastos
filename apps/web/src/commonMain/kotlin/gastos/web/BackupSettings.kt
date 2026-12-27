@@ -60,7 +60,7 @@ fun BackupSettings(
     }
 
     Text("O arquivo leva tudo dos espaços Pessoal e Casa: lançamentos, transferências, contas, cartões, categorias, recorrentes e limites.")
-    MutedText("Ele não tem senha, então guarde num lugar seguro. Os logins não vão junto.")
+    MutedText("O que outra pessoa marcou com a tag Casa fica no backup dela. O arquivo não tem senha, então guarde num lugar seguro. Os logins não vão junto.")
     ErrorText(runner.error)
 
     val backup = chosen

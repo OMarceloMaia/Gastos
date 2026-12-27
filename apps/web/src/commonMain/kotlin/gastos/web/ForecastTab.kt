@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import gastos.contracts.EntryKind
 import gastos.contracts.ForecastView
 import gastos.contracts.PendingEntry
+import gastos.contracts.SharedCard
 import gastos.contracts.StatementSummary
 import gastos.model.CalendarDate
 import gastos.model.Money
@@ -58,6 +59,18 @@ class ForecastActions(
 /** Will the money be enough? It always starts today, whatever the chosen month is. */
 @Composable
 fun ForecastPanel(forecast: ForecastView, days: Int, today: CalendarDate, onAccounts: () -> Unit) {
+    if (LocalViewer.current.isShared) {
+        BigNumber(
+            "A pagar nos próximos $days dias",
+            forecast.pending.sumOf { it.entry.amountCents } + forecast.sharedCards.sumOf { it.totalCents },
+        )
+        Text(
+            "Contas em aberto e o que vence nos cartões de cada um.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
     val balance = forecast.balanceCents
     if (balance == null) {
         Text("Informe o saldo das contas para ver se o dinheiro vai dar.")
@@ -139,10 +152,10 @@ private fun TimelineSection(
     actions: ForecastActions,
 ) {
     Section("O que vem pela frente", action = { LinkText("Recorrentes", actions.onRecurring) }) {
-        if (forecast.pending.isEmpty() && forecast.statements.isEmpty()) {
+        if (forecast.pending.isEmpty() && forecast.statements.isEmpty() && forecast.sharedCards.isEmpty()) {
             Text("Nada previsto neste período.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Timeline(forecast.pending, forecast.statements, version, today, canConfirm, actions)
+        Timeline(forecast.pending, forecast.statements, forecast.sharedCards, version, today, canConfirm, actions)
     }
 }
 
@@ -151,6 +164,7 @@ private fun TimelineSection(
 fun Timeline(
     pending: List<PendingEntry>,
     statements: List<StatementSummary>,
+    sharedCards: List<SharedCard>,
     version: Any,
     today: CalendarDate,
     canConfirm: Boolean,
@@ -159,7 +173,8 @@ fun Timeline(
     // Confirmed items close right away. New data takes them out, or brings them back when something failed.
     val closing = remember(version) { mutableStateListOf<PendingEntry>() }
     val shown = entrance(1100)
-    val rows = (pending.map { it.entry.date to it } + statements.map { it.dueDate to it }).sortedBy { it.first }
+    val rows = (pending.map { it.entry.date to it } + statements.map { it.dueDate to it } + sharedCards.map { it.dueDate to it })
+        .sortedBy { it.first }
     Column(Modifier.fillMaxWidth()) {
         rows.forEachIndexed { index, (_, item) ->
             key(if (item is PendingEntry) item.id + item.entry.date else item) {
@@ -167,10 +182,16 @@ fun Timeline(
                     Column(Modifier.risingItem(shown, index, rows.size)) {
                         when (item) {
                             is PendingEntry -> PendingRow(item, today, canConfirm, actions.onOpenPending) {
-                                closing += item
-                                actions.onConfirm(item)
+                                if (item.isEstimate) {
+                                    // First, how much was it?
+                                    actions.onOpenPending(item)
+                                } else {
+                                    closing += item
+                                    actions.onConfirm(item)
+                                }
                             }
                             is StatementSummary -> StatementTimelineRow(item, today, actions)
+                            is SharedCard -> SharedCardRow(item)
                         }
                         HorizontalDivider(color = chartColors.grid)
                     }
@@ -190,19 +211,49 @@ private fun PendingRow(
 ) {
     val due = CalendarDate.parse(pending.entry.date) ?: return
     val isIncome = pending.entry.kind == EntryKind.INCOME
-    val details = listOf(pending.categoryName.takeIf { pending.entry.description.isNotEmpty() }, pending.accountName)
+    val viewer = LocalViewer.current
+    val canOpen = viewer.canOpen(pending.spaceId)
+    val place = pending.accountName.ifEmpty { viewer.name(pending.createdBy) }
+    val isLate = due < today
+    val details = listOf(
+        "Atrasado".takeIf { isLate },
+        if (pending.isEstimate) "valor previsto" else pending.categoryName.takeIf { pending.entry.description.isNotEmpty() && !isLate },
+        place,
+    ).filterNotNull().joinToString(", ").replaceFirstChar(Char::uppercase)
     TimelineRow(
         due = due,
         title = pending.entry.description.ifEmpty { pending.categoryName },
-        details = if (due < today) "Atrasado, ${pending.accountName}" else details.filterNotNull().joinToString(", "),
-        isLate = due < today,
+        details = details,
+        isLate = isLate,
+        isEstimate = pending.isEstimate,
         amount = (if (isIncome) "+" else "") + Money(pending.entry.amountCents).formatPlain(),
-        action = if (isIncome) "Recebi" else "Paguei",
+        // Only who has to pay it knows when it was paid.
+        action = if (!canOpen) null else if (isIncome) "Recebi" else "Paguei",
         canAct = canConfirm,
-        onOpen = { onOpen(pending) },
+        sharedWith = pending.entry.sharedWith,
+        onOpen = if (canOpen) ({ onOpen(pending) }) else null,
         onAct = onConfirm,
     )
 }
+
+@Composable
+private fun SharedCardRow(card: SharedCard) {
+    val due = CalendarDate.parse(card.dueDate) ?: return
+    val count = card.items.size + card.expected.size
+    TimelineRow(
+        due = due,
+        title = card.title(LocalViewer.current),
+        details = if (count == 1) "1 compra" else "$count compras",
+        isLate = false,
+        amount = Money(card.totalCents).formatPlain(),
+        action = null,
+        canAct = false,
+        onOpen = null,
+        onAct = {},
+    )
+}
+
+fun SharedCard.title(viewer: Viewer): String = viewer.name(createdBy)?.let { "Cartão de $it" } ?: "No cartão"
 
 @Composable
 private fun StatementTimelineRow(statement: StatementSummary, today: CalendarDate, actions: ForecastActions) {
@@ -228,15 +279,17 @@ private fun TimelineRow(
     details: String,
     isLate: Boolean,
     amount: String,
-    action: String,
+    action: String?,
     canAct: Boolean,
-    onOpen: () -> Unit,
+    onOpen: (() -> Unit)?,
     onAct: () -> Unit,
+    sharedWith: String? = null,
+    isEstimate: Boolean = false,
 ) {
     val detailsColor = if (isLate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f).clickable(onClick = onOpen).padding(vertical = 12.dp),
+            Modifier.weight(1f).clickable(enabled = onOpen != null) { onOpen?.invoke() }.padding(vertical = 12.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
         ) {
@@ -249,7 +302,7 @@ private fun TimelineRow(
                 SmallText(due.month.shortName)
             }
             Column(Modifier.weight(1f)) {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                TaggedTitle(title, sharedWith)
                 Text(
                     details,
                     color = detailsColor,
@@ -260,8 +313,13 @@ private fun TimelineRow(
             }
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(amount, fontWeight = FontWeight.SemiBold)
-            LinkText(action, onAct, canAct)
+            // Lighter while it is only a plan.
+            Text(
+                amount,
+                color = if (isEstimate) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (isEstimate) FontWeight.Normal else FontWeight.SemiBold,
+            )
+            if (action != null) LinkText(action, onAct, canAct)
         }
     }
 }
@@ -270,10 +328,11 @@ private fun TimelineRow(
 private fun StatementsSection(forecast: ForecastView, onCards: () -> Unit) {
     val months = forecast.upcomingStatements
     val total = months.sumOf { it.amountCents }
+    val isShared = LocalViewer.current.isShared
     Section(
-        title = "Próximas faturas",
+        title = if (isShared) "Próximos meses no cartão" else "Próximas faturas",
         subtitle = if (total > 0) "R$ ${Money(total).formatWhole()} já comprometidos no cartão" else "Nenhuma compra nas próximas faturas",
-        action = { LinkText("Cartões", onCards) },
+        action = { if (!isShared) LinkText("Cartões", onCards) },
     ) {
         if (total > 0) {
             ColumnChart(

@@ -12,8 +12,8 @@ import gastos.model.CalendarDate
 import gastos.model.Money
 import gastos.model.Month
 import gastos.server.Database
+import gastos.server.query
 import java.sql.Connection
-import java.text.Normalizer
 
 /** Reads that combine entries, recurring rules, balances and cards. Callers must check access to the space first. */
 class OverviewService(private val database: Database) {
@@ -39,7 +39,8 @@ class OverviewService(private val database: Database) {
     }
 
     suspend fun forecast(spaceId: String, today: CalendarDate, days: Int): ForecastView = database.transaction { c ->
-        val projection = c.projection(spaceId, today, today + days)
+        val end = today + days
+        val projection = c.projection(spaceId, today, end)
         val balance = projection.balanceCents
         val points = if (balance == null) {
             emptyList()
@@ -50,13 +51,19 @@ class OverviewService(private val database: Database) {
             }
         }
         val upcoming = (0..STATEMENT_MONTHS).map { today.month + it }.map { month ->
-            MonthTotal(month.iso, c.statementsDue(spaceId, month).sumOf { (it.totalCents - it.paidCents).coerceAtLeast(0) })
+            MonthTotal(
+                month.iso,
+                c.statementsDue(spaceId, month).sumOf { (it.totalCents - it.paidCents).coerceAtLeast(0) } +
+                    c.sharedCards(spaceId, month).filter { it.dueDate >= today.iso }.sumOf { it.totalCents },
+            )
         }
         ForecastView(
             balanceCents = balance,
             points = points,
             pending = projection.pending,
             statements = projection.statements,
+            sharedCards = generateSequence(today.month) { it.next() }.takeWhile { it <= end.month }
+                .flatMap { c.sharedCards(spaceId, it) }.filter { it.dueDate in today.iso..end.iso }.toList(),
             // The current month only matters while there is something left to pay in it.
             upcomingStatements = (if (upcoming.first().amountCents > 0L) upcoming else upcoming.drop(1)).take(STATEMENT_MONTHS),
         )
@@ -72,7 +79,7 @@ class OverviewService(private val database: Database) {
         }
         return database.transaction { c ->
             SearchView(
-                entries = c.entries("e.space_id = ?", spaceId).asSequence()
+                entries = c.visibleEntries(spaceId, "1").asSequence()
                     .filter { matches(it.description, it.categoryName, it.accountName, it.amountCents) }.take(SEARCH_LIMIT).toList(),
                 pending = c.pendingUntil(spaceId, today, today.month + SEARCH_MONTHS_AHEAD).distinctBy { it.id }
                     .filter { matches(it.entry.description, it.categoryName, it.accountName, it.entry.amountCents) },
@@ -96,7 +103,7 @@ class OverviewService(private val database: Database) {
             val history = months.map { each -> spent[id].orEmpty().filter { it.date.month == each }.sumOf { it.cents } }
             CategorySummary(
                 categoryId = id,
-                name = names.getValue(id),
+                name = names[id] ?: query("SELECT name FROM category WHERE id = ?", id) { it.getString(1) }.single(),
                 amountCents = history.last(),
                 pendingCents = expected[id].orEmpty().sumOf { it.entry.amountCents },
                 limitCents = limits[id],
@@ -109,9 +116,6 @@ class OverviewService(private val database: Database) {
         val totals = filter { it.date.month == month }.groupBy { it.date.day }.mapValues { (_, items) -> items.sumOf { it.cents } }
         return (1..month.length).map { totals[it] ?: 0L }
     }
-
-    private fun String.normalized(): String =
-        Normalizer.normalize(lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").replace('\u00A0', ' ')
 
     private companion object {
         const val SUMMARY_MONTHS = 6

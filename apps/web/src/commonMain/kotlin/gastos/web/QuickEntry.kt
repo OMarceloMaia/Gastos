@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
+import gastos.contracts.Space
 import gastos.model.CalendarDate
 import gastos.model.Money
 
@@ -58,6 +59,9 @@ import gastos.model.Money
 fun QuickEntry(
     isOpen: Boolean,
     options: LedgerOptions,
+    home: Space?,
+    /** Whether the tag starts on. */
+    startsShared: Boolean,
     today: CalendarDate,
     isWide: Boolean,
     runner: ActionRunner,
@@ -85,7 +89,7 @@ fun QuickEntry(
                 Modifier.widthIn(max = 480.dp).fillMaxWidth().then(height)
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = {}),
                 RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            ) { QuickEntryForm(options, today, runner, onSave, onMore, onClose) }
+            ) { QuickEntryForm(options, home, startsShared, today, runner, onSave, onMore, onClose) }
         }
     }
 }
@@ -93,6 +97,9 @@ fun QuickEntry(
 @Composable
 private fun QuickEntryForm(
     options: LedgerOptions,
+    home: Space?,
+    /** Whether the tag starts on. */
+    startsShared: Boolean,
     today: CalendarDate,
     runner: ActionRunner,
     onSave: (id: String, input: EntryInput) -> Unit,
@@ -105,6 +112,7 @@ private fun QuickEntryForm(
     var categoryId by remember { mutableStateOf<String?>(null) }
     var description by remember { mutableStateOf("") }
     var accountId by remember { mutableStateOf(options.accounts.firstOrNull()?.id) }
+    var isShared by remember { mutableStateOf(startsShared) }
     val categories = options.categories.filter { it.kind == EntryKind.EXPENSE }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -120,7 +128,7 @@ private fun QuickEntryForm(
             money == null || money <= Money.ZERO -> runner.error = "Informe um valor, como 25,90"
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
-            else -> onSave(id, EntryInput(EntryKind.EXPENSE, money.cents, description, today.iso, account, category))
+            else -> onSave(id, EntryInput(EntryKind.EXPENSE, money.cents, description, today.iso, account, category, sharedWith = home?.id.takeIf { isShared }))
         }
     }
 
@@ -162,12 +170,17 @@ private fun QuickEntryForm(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        if (home != null) TagChoice(home, isShared) { isShared = it }
         ErrorText(runner.error)
         Button(enabled = !runner.running, onClick = save, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             Text("Lançar hoje")
         }
         LinkText("Outra data, parcelas, repetição ou receita", {
-            onMore(FormMode.NewEntry(amount = amount, description = description, categoryId = categoryId, accountId = accountId))
+            onMore(
+                FormMode.NewEntry(
+                    amount = amount, description = description, categoryId = categoryId, accountId = accountId, isShared = isShared,
+                ),
+            )
         })
     }
 }

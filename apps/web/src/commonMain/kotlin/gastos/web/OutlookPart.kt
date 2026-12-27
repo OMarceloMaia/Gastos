@@ -90,8 +90,8 @@ private fun MonthsChart(outlook: OutlookView, selected: Int, height: Dp, onSelec
 @Composable
 private fun MonthAmounts(outlook: OutlookView, month: OutlookMonth, columns: Int) {
     val colors = chartColors
-    val rows: List<@Composable RowScope.() -> Unit> = listOf(
-        { AmountRow("Entra", month.incomeCents, colors.line, isLine = true) },
+    val rows: List<@Composable RowScope.() -> Unit> = listOfNotNull(
+        if (LocalViewer.current.isShared) null else ({ AmountRow("Entra", month.incomeCents, colors.line, isLine = true) }),
         { AmountRow("Contas fixas", month.fixedCents, colors.line) },
         { AmountRow("Já no cartão", month.purchasesCents, colors.second) },
         { AmountRow("Estimativa", month.estimateCents, colors.third) },
@@ -125,6 +125,10 @@ private fun RowScope.AmountRow(name: String, cents: Long, color: Color, isLine: 
 
 @Composable
 fun OutlookBody(outlook: OutlookView, selected: Int, isWide: Boolean, onAccounts: () -> Unit, onRecurring: () -> Unit) {
+    if (LocalViewer.current.isShared) {
+        InstallmentsSection(outlook)
+        return
+    }
     TwoColumns(
         isWide,
         first = { BalanceByMonth(outlook, selected, onAccounts, onRecurring) },

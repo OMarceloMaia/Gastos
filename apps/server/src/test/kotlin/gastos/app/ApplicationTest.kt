@@ -197,6 +197,30 @@ class ApplicationTest {
     }
 
     @Test
+    fun onlyASharedSpaceReceivesExpensesAndItNeverShowsTheAccount() = onNewServer { ana, (personal, home) ->
+        val code = post("/api/identity/invitations", "", ana).bodyAsText().substringAfter("\"code\":\"").substringBefore('"')
+        val bia = post("/api/identity/register", """{"code":"$code","username":"bia","name":"Bia","password":"another-long-password"}""", null)
+            .headers[HttpHeaders.SetCookie].orEmpty().substringBefore(';')
+        val hers = get("/api/spaces", bia).ids().first { it != home }
+        val ids = get("/api/ledger/$personal/options", ana).ids()
+        suspend fun save(target: String) = client.put("/api/ledger/$personal/entries/7d444840-9dc0-11d1-b245-5ffdce74fad2") {
+            header(HttpHeaders.Cookie, ana)
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"kind":"EXPENSE","amountCents":1990,"description":"Pão","date":"2026-12-24","accountId":"${ids[0]}","categoryId":"${ids[2]}","sharedWith":"$target"}""",
+            )
+        }
+        listOf(hers, personal, "other").forEach { assertEquals(HttpStatusCode.BadRequest, save(it).status, it) }
+        assertEquals(HttpStatusCode.NoContent, save(home).status)
+        for (path in listOf("entries?month=2026-12", "search?today=2026-12-26&text=pao", "export.csv")) {
+            val seen = get("/api/ledger/$home/$path", bia)
+            assertContains(seen, "Pão")
+            assertFalse(ids[0] in seen || "Conta corrente" in seen, path)
+        }
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/ledger/$personal/entries?month=2026-12") { header(HttpHeaders.Cookie, bia) }.status)
+    }
+
+    @Test
     fun theBrowserKeepsTheWebAppUntilItChanges() {
         val dir = Files.createTempDirectory("web").toFile()
         dir.resolve("index.html").writeText("""<script src="gastos.js"></script>""")
