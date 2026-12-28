@@ -32,7 +32,8 @@ private class BudgetStatus(summary: SummaryView, month: Month, today: CalendarDa
     private val limited = summary.categories.filter { it.limitCents != null }
     val limitCents = limited.sumOf { it.limitCents ?: 0L }
     val spentCents = limited.sumOf { it.amountCents }
-    val outsideCents = summary.expenseCents - spentCents
+    val outsideCents = summary.categories.filter { it.limitCents == null }.sumOf { it.amountCents }
+    val hasUnpaidCard = limited.any { it.unpaidCardCents > 0 }
     val exists = limited.isNotEmpty()
     val leftCents = limitCents - spentCents
 
@@ -76,7 +77,7 @@ private fun BudgetMeter(budget: BudgetStatus) {
         val usage = if (budget.leftCents < 0) {
             "Passou R$ ${Money(-budget.leftCents).formatWhole()} do limite de $limit."
         } else {
-            "Você usou ${(part * 100).roundToInt()}% do limite de $limit."
+            "${if (budget.hasUnpaidCard) "Com a fatura, você" else "Você"} usou ${(part * 100).roundToInt()}% do limite de $limit."
         }
         val pace = budget.monthPart?.let { " O mês está em ${(it * 100).roundToInt()}%." }.orEmpty()
         val outside = if (budget.outsideCents > 0) " Mais R$ ${Money(budget.outsideCents).formatWhole()} sem limite." else ""
@@ -92,10 +93,9 @@ private fun Figures(summary: SummaryView, budget: BudgetStatus, isWide: Boolean)
         if (budget.exists) {
             add(budget.perDayCents?.let { "Livre por dia" to it } ?: ((if (budget.leftCents < 0) "Passou" else "Sobrou") to abs(budget.leftCents)))
         }
-        if (isShared) add("No cartão" to summary.cardCents)
         if (!isShared && (isWide || !budget.exists)) add("Receitas" to summary.incomeCents)
         add("Contas a pagar" to summary.pendingExpenseCents)
-        if (!isShared) add("Saldo previsto" to expected)
+        add(if (isShared) "Total do mês" to summary.expenseCents + summary.pendingExpenseCents else "Saldo previsto" to expected)
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         figures.forEach { (label, cents) -> Figure(label, cents, Modifier.weight(1f)) }
@@ -182,6 +182,7 @@ private fun CategoriesSection(summary: SummaryView, month: Month, onCategory: (S
     if (summary.categories.isEmpty()) return
     val (limited, others) = summary.categories.partition { it.limitCents != null }
     val sorted = limited.sortedByDescending { it.amountCents.toDouble() / (it.limitCents ?: 1L) } + others
+    val totalCents = summary.categories.sumOf { it.amountCents }
     val shown = entrance(1200)
     Section(
         if (limited.isEmpty()) "Por categoria" else "Quanto resta por categoria",
@@ -189,14 +190,19 @@ private fun CategoriesSection(summary: SummaryView, month: Month, onCategory: (S
     ) {
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
             sorted.forEachIndexed { index, category ->
-                CategoryRow(category, summary.expenseCents, Modifier.risingItem(shown, index, sorted.size)) {
+                CategoryRow(category, totalCents, Modifier.risingItem(shown, index, sorted.size)) {
                     onCategory(category.categoryId)
                 }
             }
         }
-        if (summary.cardCents > 0) {
+        val unpaid = sorted.sumOf { it.unpaidCardCents }
+        if (unpaid > 0 || summary.cardCents > 0) {
             Text(
-                "Inclui ${Money(summary.cardCents).format()} no cartão, da fatura que vence em ${month.name}.",
+                if (unpaid > 0) {
+                    "Inclui ${Money(unpaid).format()} da fatura de ${month.name}, ainda em Contas a pagar."
+                } else {
+                    "Inclui ${Money(summary.cardCents).format()} da fatura de ${month.name}, já paga."
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -246,13 +252,14 @@ private fun CategoryRow(category: CategorySummary, totalCents: Long, modifier: M
 private fun FlowSection(summary: SummaryView) {
     val income = summary.incomeCents + summary.pendingIncomeCents
     val out = summary.expenseCents + summary.pendingExpenseCents
-    val spent = summary.categories.filter { it.amountCents > 0 }.sortedByDescending { it.amountCents }
+    // What waits for the payment of a statement is already in the bills to pay.
+    val spent = summary.categories.map { Flow(it.name, it.amountCents - it.unpaidCardCents) }.filter { it.cents > 0 }.sortedByDescending { it.cents }
     if (spent.isEmpty()) return
     // Too many thin bands would be hard to read, so the smallest ones go together.
     val named = if (spent.size > MAX_FLOWS) spent.take(MAX_FLOWS - 1) else spent
-    val rest = spent.drop(named.size).sumOf { it.amountCents }
+    val rest = spent.drop(named.size).sumOf { it.cents }
     val flows = buildList {
-        named.forEach { add(Flow(it.name, it.amountCents)) }
+        addAll(named)
         if (rest > 0) add(Flow("Outras", rest))
         if (summary.pendingExpenseCents > 0) add(Flow("Contas a pagar", summary.pendingExpenseCents))
         if (income > out) add(Flow("Sobra", income - out, isMain = true))

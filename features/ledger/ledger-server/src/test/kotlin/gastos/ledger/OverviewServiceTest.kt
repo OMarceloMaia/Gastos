@@ -52,6 +52,9 @@ class OverviewServiceTest {
 
     private suspend fun save(input: EntryInput) = ledger.saveEntry("home", "ana", id(), input)
 
+    private suspend fun pay(cents: Long, statement: Month) =
+        balances.saveTransfer("home", "ana", id(), TransferInput(cents, "", statement.day(10).iso, bank(), card, statement.iso))
+
     /** Closes on the 3rd and is due on the 10th. */
     private suspend fun createCard() {
         ledger.options("home")
@@ -65,8 +68,16 @@ class OverviewServiceTest {
         save(input(120000, date = "2026-11-30", onCard = true, installments = 10))
         save(input(5000))
         save(input(7000, onCard = true))
+        val unpaid = service.summary("home", december)
+        assertEquals(5000L to 12000L, unpaid.expenseCents to unpaid.pendingExpenseCents)
+        assertEquals(0L, unpaid.dailyCents[9])
+        // The purchases already use the limit of the category.
+        assertEquals(17000L to 12000L, unpaid.categories.single().run { amountCents to unpaidCardCents })
+
+        pay(12000, december)
         val summary = service.summary("home", december)
-        assertEquals(17000L, summary.expenseCents)
+        assertEquals(17000L to 0L, summary.expenseCents to summary.pendingExpenseCents)
+        assertEquals(0L, summary.categories.single().unpaidCardCents)
         assertEquals(12000L, summary.cardCents)
         assertEquals(12000L, summary.dailyCents[9])
         assertEquals(5000L, summary.dailyCents[23])
@@ -74,9 +85,9 @@ class OverviewServiceTest {
         assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 17000L), summary.categories.single().monthsCents)
         assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 17000L), summary.months.map { it.amountCents })
         assertEquals("2026-07", summary.months.first().month)
-        assertEquals(19000L, service.summary("home", january).expenseCents)
-        assertEquals(12000L, service.summary("home", Month(2027, 9)).expenseCents)
-        assertEquals(0L, service.summary("home", Month(2027, 10)).expenseCents)
+        assertEquals(19000L, service.summary("home", january).pendingExpenseCents)
+        assertEquals(12000L, service.summary("home", Month(2027, 9)).pendingExpenseCents)
+        assertEquals(0L, service.summary("home", Month(2027, 10)).pendingExpenseCents)
         // The budget looks at the same months.
         assertEquals(listOf(0L, 17000L, 19000L), budgets.budget("home", Month(2027, 2)).categories.first().previousCents)
     }
@@ -118,9 +129,8 @@ class OverviewServiceTest {
         assertEquals(listOf(78220L, 3990L, 3990L, 3990L, 3990L, 3990L), forecast.upcomingStatements.map { it.amountCents })
 
         val summary = service.summary("home", january)
-        assertEquals(78220L, summary.expenseCents)
-        assertEquals(11990L, summary.pendingExpenseCents)
-        assertEquals(3990L, service.summary("home", Month(2027, 2)).expenseCents)
+        assertEquals(0L to 78220L + 11990L, summary.expenseCents to summary.pendingExpenseCents)
+        assertEquals(3990L + 11990L, service.summary("home", Month(2027, 2)).pendingExpenseCents)
     }
 
     @Test

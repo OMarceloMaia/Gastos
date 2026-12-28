@@ -236,6 +236,6 @@ fun StatementRow(
             Money(if (hasRemaining) statement.remainingCents else statement.totalCents).format(),
             fontWeight = FontWeight.Medium,
         )
-        if (onPay != null && hasRemaining) TextButton(onClick = onPay) { Text("Pagar") }
+        if (onPay != null && hasRemaining) TextButton(onClick = onPay) { Text("Paguei") }
     }
 }

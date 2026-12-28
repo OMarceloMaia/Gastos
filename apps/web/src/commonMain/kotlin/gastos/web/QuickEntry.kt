@@ -165,7 +165,7 @@ private fun QuickEntryForm(
         Choices(options.accounts, options.accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
         options.accounts.find { it.id == accountId }?.let { statementFor(it, today.iso) }?.let { statement ->
             Text(
-                "Entra na fatura de ${statement.name} e conta nesse mês.",
+                "Entra na fatura de ${statement.name}, que fica em Contas a pagar até você pagar.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

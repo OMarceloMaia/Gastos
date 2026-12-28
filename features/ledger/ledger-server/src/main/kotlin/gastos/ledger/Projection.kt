@@ -10,7 +10,7 @@ import java.sql.Connection
 import java.util.SortedMap
 
 /** How far back something not confirmed or not paid still counts as late. */
-private const val LATE_MONTHS = 12
+internal const val LATE_MONTHS = 12
 
 /** What should happen to the money of a space until a date. */
 internal class Projection(

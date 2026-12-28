@@ -36,7 +36,7 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 | Offline | New entries can be added offline and are sent later; editing needs a connection |
 | Web client | Compose (Wasm) |
 | Database | SQLite |
-| Credit card | A purchase counts in the month its statement is due |
+| Credit card | A purchase counts in the month its statement is due, once the statement is paid |
 | Typeface | Geist, under the SIL Open Font License, served by the app itself |
 | Data entry | Manual only, so the Import feature left the plan |
 
@@ -53,6 +53,8 @@ Open http://localhost:8080. The setup code for the first account is printed in t
   Cards are averaged by statement, and what is already on a statement counts as spent, not as an estimate.
 - A card purchase counts in the month its statement is due, one installment at a time, in the Summary, the budget, the
   Entries and the Forecast. The purchase date only decides the statement.
+- A statement is a bill to pay until someone registers its payment, and only then its purchases count as spent. A partial
+  payment is split among them. The limits of the categories count the purchases right away.
 - What repeats on a credit card is never confirmed by hand. It is recorded when its month begins, and until then it shows up
   only as expected inside the statements, so the same amount never appears twice.
 - What has a future date on a bank account is not an entry yet. It is a bill, or the first month of a rule, and it only
@@ -63,7 +65,8 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 - An entry id is created by the client, so sending the same entry twice never duplicates it.
 - Every expense record belongs to a space, and the server checks access on every query.
 - A shared expense stays in the personal space of whoever paid it and counts in both spaces. The shared space never gets the
-  name or the id of the account, matches the categories by name, and only the owner can change or confirm the expense.
+  name or the id of the account, matches the categories by name, and only the owner can change the expense. Bills are paid in the
+  personal space.
 - A backup file holds the spaces that its owner can see, without logins or passwords. A restore replaces whole spaces in a
   single transaction, after checking the entire file. Old files must always open: a new field needs a default value.
 

@@ -85,18 +85,25 @@ class StatementLine private constructor(
     val description: String,
     val date: String,
     val cents: Long,
+    val paidCents: Long,
     val installment: Int,
 ) {
     constructor(item: StatementItem) : this(
         item.entry, null, item.entry.categoryId, item.entry.categoryName, item.entry.accountId, item.entry.accountName,
-        item.entry.spaceId, item.entry.sharedWith, item.entry.kind, item.entry.description, item.entry.date, item.amountCents, item.installment,
+        item.entry.spaceId, item.entry.sharedWith, item.entry.kind, item.entry.description, item.entry.date, item.amountCents,
+        item.paidCents, item.installment,
     )
 
     constructor(pending: PendingEntry) : this(
         null, pending, pending.entry.categoryId, pending.categoryName, pending.entry.accountId, pending.accountName,
-        pending.spaceId, pending.entry.sharedWith, pending.entry.kind, pending.entry.description, pending.entry.date, pending.entry.amountCents, 1,
+        pending.spaceId, pending.entry.sharedWith, pending.entry.kind, pending.entry.description, pending.entry.date,
+        pending.entry.amountCents, pending.paidCents, 1,
     )
 }
+
+/** What is missing for these purchases. A refund lowers it. */
+private val List<StatementLine>.unpaidCents: Long
+    get() = sumOf { if (it.kind == EntryKind.EXPENSE) it.cents - it.paidCents else it.paidCents - it.cents }
 
 private val StatementView.lines: List<StatementLine>
     get() = (expected.map(::StatementLine) + items.map(::StatementLine)).sortedByDescending { it.date }
@@ -108,7 +115,7 @@ private val SharedCard.lines: List<StatementLine>
 private val MonthView.cardLines: List<Pair<String, List<StatementLine>>>
     get() = statements.map { it.summary.dueDate to it.lines } + sharedCards.map { it.dueDate to it.lines }
 
-/** Where did the money go? The lighter the day, the more was spent on it. A statement counts on the day it is due. */
+/** Where did the money go? The lighter the day, the more was spent on it. A statement counts on the day it is due, once it is paid. */
 @Composable
 fun EntriesPanel(
     view: MonthView,
@@ -121,7 +128,7 @@ fun EntriesPanel(
     val outside = view.entries.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }
         .mapNotNull { entry -> CalendarDate.parse(entry.date)?.let { it.day to entry.amountCents } }
     val onCards = view.cardLines.mapNotNull { (dueDate, lines) ->
-        val cents = lines.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }.sumOf { it.cents }
+        val cents = lines.filter { it.kind == EntryKind.EXPENSE && filter.accepts(it) }.sumOf { it.paidCents }
         CalendarDate.parse(dueDate)?.let { it.day to cents }
     }
     val spending = (outside + onCards).groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }.filterValues { it > 0 }
@@ -129,7 +136,9 @@ fun EntriesPanel(
     val top = spending.maxByOrNull { it.value }
     val toPay = view.pending.filter {
         it.entry.kind == EntryKind.EXPENSE && filter.accepts(it) && (selected == null || it.entry.date == month.day(selected).iso)
-    }.sumOf { it.entry.amountCents }
+    }.sumOf { it.entry.amountCents } +
+        view.cardLines.filter { (dueDate, _) -> selected == null || dueDate == month.day(selected).iso }
+            .sumOf { (_, lines) -> lines.filter(filter::accepts).unpaidCents.coerceAtLeast(0) }
     TwoColumns(
         isWide,
         first = {
@@ -146,7 +155,7 @@ fun EntriesPanel(
                     if (selected != null) {
                         "Toque de novo no dia para ver o mês inteiro"
                     } else if (onCards.any { it.second > 0 }) {
-                        "Mais claro, mais gasto. A fatura conta no vencimento"
+                        "Mais claro, mais gasto. A fatura paga conta no vencimento"
                     } else {
                         "Quanto mais claro o dia, mais você gastou"
                     },
@@ -201,7 +210,12 @@ fun EntriesBody(
             val actions = EntryActions(onOpen, onOpenTransfer, forecastActions.onOpenPending, forecastActions.onOpenStatement)
             val date = filter.day?.takeUnless { filter.isSearching }?.let { month.day(it).iso }
             val shownPending = pending.filter { filter.accepts(it) && (date == null || it.entry.date == date) }
-            PendingSections(shownPending, listOf(version, found), today, canConfirm, forecastActions)
+            // A statement with only a payment still shows up while nothing is filtered.
+            val cards = if (filter.isSearching) emptyList() else view.shownCards(filter)
+                .filter { it.lines.isNotEmpty() || (it.all.isEmpty() && filter.categoryId == null && filter.accountId == null) }
+                .filter { date == null || it.dueDate == date }
+            val (unpaid, paid) = cards.partition { it.unpaidCents > 0 }
+            PendingSections(shownPending, unpaid, listOf(version, found), today, canConfirm, forecastActions, actions)
             if (filter.isSearching) {
                 val accepted = source.filter(filter::accepts)
                 when {
@@ -211,17 +225,11 @@ fun EntriesBody(
                 }
             } else {
                 val shown = view.entries.filter { filter.accepts(it) && (date == null || it.date == date) }
-                val cards = view.statements.map { ShownCard(it.summary, null, it.summary.dueDate, it.lines, it.lines.filter(filter::accepts)) } +
-                    view.sharedCards.map { ShownCard(null, it, it.dueDate, it.lines, it.lines.filter(filter::accepts)) }
-                val statements = cards
-                    .filter { date == null || it.dueDate == date }
-                    // A statement with only a payment still shows up while nothing is filtered.
-                    .filter { it.lines.isNotEmpty() || (it.all.isEmpty() && filter.categoryId == null && filter.accountId == null) }
                 val shownTransfers = transfers.filter { filter.accepts(it) && (date == null || it.date == date) }
-                if (shown.isEmpty() && shownTransfers.isEmpty() && statements.isEmpty()) {
-                    if (shownPending.isEmpty()) Text("Nenhum lançamento aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (shown.isEmpty() && shownTransfers.isEmpty() && paid.isEmpty()) {
+                    if (shownPending.isEmpty() && unpaid.isEmpty()) Text("Nenhum lançamento aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    EntryList(shown, shownTransfers, statements, today, actions)
+                    EntryList(shown, shownTransfers, paid, today, actions)
                 }
             }
         },
@@ -232,19 +240,24 @@ fun EntriesBody(
 @Composable
 private fun PendingSections(
     pending: List<PendingEntry>,
+    cards: List<ShownCard>,
     version: Any,
     today: CalendarDate,
     canConfirm: Boolean,
     actions: ForecastActions,
+    entryActions: EntryActions,
 ) {
     listOf(
         Triple(EntryKind.EXPENSE, "Contas a pagar", "ainda não conta nos gastos"),
         Triple(EntryKind.INCOME, "A receber", "ainda não conta nas receitas"),
     ).forEach { (kind, title, note) ->
         val items = pending.filter { it.entry.kind == kind }
-        if (items.isEmpty()) return@forEach
-        Section(title, "${Money(items.sumOf { it.entry.amountCents }).format()}, $note") {
+        val statements = if (kind == EntryKind.EXPENSE) cards else emptyList()
+        if (items.isEmpty() && statements.isEmpty()) return@forEach
+        val total = items.sumOf { it.entry.amountCents } + statements.sumOf { it.unpaidCents }
+        Section(title, "${Money(total).format()}, $note") {
             Timeline(items, emptyList(), emptyList(), version, today, canConfirm, actions)
+            statements.forEach { StatementGroup(it, today, entryActions, actions.onPayStatement) }
         }
     }
 }
@@ -451,7 +464,14 @@ private class ShownCard(
 ) {
     val isPart: Boolean = lines.size < all.size
     val cents: Long = lines.sumOf { if (it.kind == EntryKind.EXPENSE) it.cents else -it.cents }
+
+    /** What is missing from the [lines]. */
+    val unpaidCents: Long = lines.unpaidCents
 }
+
+private fun MonthView.shownCards(filter: EntriesFilter): List<ShownCard> =
+    statements.map { ShownCard(it.summary, null, it.summary.dueDate, it.lines, it.lines.filter(filter::accepts)) } +
+        sharedCards.map { ShownCard(null, it, it.dueDate, it.lines, it.lines.filter(filter::accepts)) }
 
 /** What happened on a day, or one statement on the day it is due. */
 private class EntryGroup(val date: String, val statement: ShownCard?)
@@ -484,7 +504,7 @@ private fun EntryList(
             // Only the first groups are on the screen when the list opens.
             Column(Modifier.fillMaxWidth().risingItem(shown, minOf(index, 6), 7)) {
                 if (group.statement != null) {
-                    StatementGroup(group.statement, today, actions)
+                    StatementGroup(group.statement, today, actions, onPay = null)
                 } else {
                     val dayEntries = entriesByDate[group.date].orEmpty()
                     val daySpent = dayEntries.filter { it.kind == EntryKind.EXPENSE }.sumOf { it.amountCents }
@@ -505,11 +525,16 @@ private fun EntryList(
 
 /** The purchases stay together, because it is the statement that weighs on the month. */
 @Composable
-private fun StatementGroup(statement: ShownCard, today: CalendarDate, actions: EntryActions) {
+private fun StatementGroup(statement: ShownCard, today: CalendarDate, actions: EntryActions, onPay: ((StatementSummary) -> Unit)?) {
     val summary = statement.summary
     val viewer = LocalViewer.current
     val dueDay = CalendarDate.parse(statement.dueDate)?.dayAndMonth
-    val (status, isLate) = summary?.status(today) ?: ("Vence em $dueDay" to false)
+    val (status, isLate) = summary?.status(today) ?: when {
+        statement.unpaidCents <= 0 -> "Paga, venceu em $dueDay" to false
+        statement.dueDate < today.iso -> "Venceu em $dueDay" to true
+        else -> "Vence em $dueDay" to false
+    }
+    val isPartlyPaid = statement.unpaidCents in 1..<statement.cents
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -530,7 +555,16 @@ private fun StatementGroup(statement: ShownCard, today: CalendarDate, actions: E
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            Text(Money(statement.cents).format(), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    Money(if (isPartlyPaid) statement.unpaidCents else statement.cents).format(),
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (isPartlyPaid) SmallText("de ${Money(statement.cents).format()}")
+                // The payment is for the whole statement, even when only a part of it is on the screen.
+                if (onPay != null && summary != null) LinkText("Paguei", { onPay(summary) })
+            }
         }
         statement.lines.forEach { line ->
             HorizontalDivider(color = MaterialTheme.colorScheme.surface)

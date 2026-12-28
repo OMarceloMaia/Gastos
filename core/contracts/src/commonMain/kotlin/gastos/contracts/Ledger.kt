@@ -133,7 +133,14 @@ data class StatementSummary(
 )
 
 @Serializable
-data class StatementItem(val entry: Entry, val installment: Int, val amountCents: Long, val dueDate: String)
+data class StatementItem(
+    val entry: Entry,
+    val installment: Int,
+    val amountCents: Long,
+    val dueDate: String,
+    /** The part of [amountCents] that the payments of the statement already cover. Only this part was spent. */
+    val paidCents: Long = 0,
+)
 
 @Serializable
 data class StatementView(
@@ -198,6 +205,8 @@ data class PendingEntry(
     val isEstimate: Boolean = false,
     /** What the rule expected, when someone already informed the real bill of this month. */
     val plannedCents: Long? = null,
+    /** The same as in [StatementItem], when a statement is paid before the purchase shows up on it. */
+    val paidCents: Long = 0,
 )
 
 /** What one person shares from a card, on the statement due in a month. It says nothing about the rest of the statement. */
@@ -210,6 +219,9 @@ data class SharedCard(
     val expected: List<PendingEntry>,
 ) {
     val totalCents: Long get() = items.sumOf { it.amountCents } + expected.sumOf { it.entry.amountCents }
+
+    /** Until the owner of the card pays the statement. */
+    val unpaidCents: Long get() = totalCents - items.sumOf { it.paidCents } - expected.sumOf { it.paidCents }
 }
 
 @Serializable
@@ -228,7 +240,7 @@ data class SummaryView(
     val incomeCents: Long,
     val expenseCents: Long,
     val pendingIncomeCents: Long,
-    /** What still leaves the accounts, besides the statements. */
+    /** What still leaves the accounts, with what is missing from the statements due in the month. */
     val pendingExpenseCents: Long,
     /** The part of [expenseCents] that comes from the statements due in the month. */
     val cardCents: Long,
@@ -245,7 +257,11 @@ data class SummaryView(
 data class CategorySummary(
     val categoryId: String,
     val name: String,
+    /** With the purchases of a statement that is not paid yet, because they already use the limit. */
     val amountCents: Long,
+    /** The part of [amountCents] that waits for the payment of a statement. */
+    val unpaidCardCents: Long,
+    /** Bills to pay, which are not in [amountCents]. */
     val pendingCents: Long,
     val limitCents: Long?,
     /** What was spent in this month and in the five before it, oldest first. */

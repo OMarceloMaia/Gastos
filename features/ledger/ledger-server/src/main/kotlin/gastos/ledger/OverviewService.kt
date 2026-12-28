@@ -27,14 +27,15 @@ class OverviewService(private val database: Database) {
         SummaryView(
             month = month.iso,
             incomeCents = c.income(spaceId, month),
-            expenseCents = current.sumOf { it.cents },
+            expenseCents = current.sumOf { it.paidCents },
             pendingIncomeCents = pending.filter { it.entry.kind == EntryKind.INCOME }.sumOf { it.entry.amountCents },
-            pendingExpenseCents = pending.filter { it.entry.kind == EntryKind.EXPENSE }.sumOf { it.entry.amountCents },
-            cardCents = current.filter { it.onCard }.sumOf { it.cents },
+            pendingExpenseCents = pending.filter { it.entry.kind == EntryKind.EXPENSE }.sumOf { it.entry.amountCents } +
+                c.unpaidStatements(spaceId, month),
+            cardCents = current.filter { it.onCard }.sumOf { it.paidCents },
             dailyCents = expenses.byDay(month),
             previousDailyCents = expenses.byDay(month.previous()),
             categories = c.categorySummaries(spaceId, month, months, expenses, pending),
-            months = months.map { each -> MonthTotal(each.iso, expenses.filter { it.date.month == each }.sumOf { it.cents }) },
+            months = months.map { each -> MonthTotal(each.iso, expenses.filter { it.date.month == each }.sumOf { it.paidCents }) },
         )
     }
 
@@ -51,19 +52,15 @@ class OverviewService(private val database: Database) {
             }
         }
         val upcoming = (0..STATEMENT_MONTHS).map { today.month + it }.map { month ->
-            MonthTotal(
-                month.iso,
-                c.statementsDue(spaceId, month).sumOf { (it.totalCents - it.paidCents).coerceAtLeast(0) } +
-                    c.sharedCards(spaceId, month).filter { it.dueDate >= today.iso }.sumOf { it.totalCents },
-            )
+            MonthTotal(month.iso, c.unpaidStatements(spaceId, month))
         }
         ForecastView(
             balanceCents = balance,
             points = points,
             pending = projection.pending,
             statements = projection.statements,
-            sharedCards = generateSequence(today.month) { it.next() }.takeWhile { it <= end.month }
-                .flatMap { c.sharedCards(spaceId, it) }.filter { it.dueDate in today.iso..end.iso }.toList(),
+            sharedCards = generateSequence(today.month + -LATE_MONTHS) { it.next() }.takeWhile { it <= end.month }
+                .flatMap { c.sharedCards(spaceId, it) }.filter { it.unpaidCents > 0 && it.dueDate <= end.iso }.toList(),
             // The current month only matters while there is something left to pay in it.
             upcomingStatements = (if (upcoming.first().amountCents > 0L) upcoming else upcoming.drop(1)).take(STATEMENT_MONTHS),
         )
@@ -87,6 +84,11 @@ class OverviewService(private val database: Database) {
         }
     }
 
+    /** What is missing from the statements due in the month. */
+    private fun Connection.unpaidStatements(spaceId: String, month: Month): Long =
+        statementsDue(spaceId, month).sumOf { (it.totalCents - it.paidCents).coerceAtLeast(0) } +
+            sharedCards(spaceId, month).sumOf { it.unpaidCents }
+
     private fun Connection.categorySummaries(
         spaceId: String,
         month: Month,
@@ -105,6 +107,7 @@ class OverviewService(private val database: Database) {
                 categoryId = id,
                 name = names[id] ?: query("SELECT name FROM category WHERE id = ?", id) { it.getString(1) }.single(),
                 amountCents = history.last(),
+                unpaidCardCents = spent[id].orEmpty().filter { it.date.month == month }.sumOf { it.cents - it.paidCents },
                 pendingCents = expected[id].orEmpty().sumOf { it.entry.amountCents },
                 limitCents = limits[id],
                 monthsCents = history,
@@ -113,7 +116,7 @@ class OverviewService(private val database: Database) {
     }
 
     private fun List<Accrual>.byDay(month: Month): List<Long> {
-        val totals = filter { it.date.month == month }.groupBy { it.date.day }.mapValues { (_, items) -> items.sumOf { it.cents } }
+        val totals = filter { it.date.month == month }.groupBy { it.date.day }.mapValues { (_, items) -> items.sumOf { it.paidCents } }
         return (1..month.length).map { totals[it] ?: 0L }
     }
 

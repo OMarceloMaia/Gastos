@@ -62,7 +62,7 @@ fun ForecastPanel(forecast: ForecastView, days: Int, today: CalendarDate, onAcco
     if (LocalViewer.current.isShared) {
         BigNumber(
             "A pagar nos próximos $days dias",
-            forecast.pending.sumOf { it.entry.amountCents } + forecast.sharedCards.sumOf { it.totalCents },
+            forecast.pending.sumOf { it.entry.amountCents } + forecast.sharedCards.sumOf { it.unpaidCents },
         )
         Text(
             "Contas em aberto e o que vence nos cartões de cada um.",
@@ -191,7 +191,7 @@ fun Timeline(
                                 }
                             }
                             is StatementSummary -> StatementTimelineRow(item, today, actions)
-                            is SharedCard -> SharedCardRow(item)
+                            is SharedCard -> SharedCardRow(item, today)
                         }
                         HorizontalDivider(color = chartColors.grid)
                     }
@@ -227,8 +227,8 @@ private fun PendingRow(
         isLate = isLate,
         isEstimate = pending.isEstimate,
         amount = (if (isIncome) "+" else "") + Money(pending.entry.amountCents).formatPlain(),
-        // Only who has to pay it knows when it was paid.
-        action = if (!canOpen) null else if (isIncome) "Recebi" else "Paguei",
+        // The shared space only shows the bills. Who pays them does it in the personal space, where the account is.
+        action = if (viewer.isShared) null else if (isIncome) "Recebi" else "Paguei",
         canAct = canConfirm,
         sharedWith = pending.entry.sharedWith,
         onOpen = if (canOpen) ({ onOpen(pending) }) else null,
@@ -237,15 +237,15 @@ private fun PendingRow(
 }
 
 @Composable
-private fun SharedCardRow(card: SharedCard) {
+private fun SharedCardRow(card: SharedCard, today: CalendarDate) {
     val due = CalendarDate.parse(card.dueDate) ?: return
     val count = card.items.size + card.expected.size
     TimelineRow(
         due = due,
         title = card.title(LocalViewer.current),
-        details = if (count == 1) "1 compra" else "$count compras",
-        isLate = false,
-        amount = Money(card.totalCents).formatPlain(),
+        details = listOfNotNull("Atrasado".takeIf { due < today }, if (count == 1) "1 compra" else "$count compras").joinToString(", "),
+        isLate = due < today,
+        amount = Money(card.unpaidCents).formatPlain(),
         action = null,
         canAct = false,
         onOpen = null,
@@ -265,7 +265,7 @@ private fun StatementTimelineRow(statement: StatementSummary, today: CalendarDat
         details = status,
         isLate = isLate,
         amount = Money(statement.remainingCents).formatPlain(),
-        action = "Pagar",
+        action = "Paguei",
         canAct = true,
         onOpen = { actions.onOpenStatement(statement) },
         onAct = { actions.onPayStatement(statement) },

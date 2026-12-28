@@ -82,11 +82,11 @@ internal fun Connection.visibleEntries(spaceId: String, where: String, vararg va
 }
 
 /** The same as [visibleEntries], for each installment on the cards. */
-internal fun Connection.visibleItems(spaceId: String, where: String, vararg values: Any?): List<StatementItem> {
-    val view = SharedView(this, spaceId)
-    return statementItems("(e.space_id = ? OR e.shared_with = ?) AND $where", spaceId, spaceId, *values)
-        .map { it.copy(entry = view.of(it.entry)) }
-}
+internal fun Connection.visibleItems(spaceId: String, where: String, vararg values: Any?): List<StatementItem> =
+    itemsSeenFrom(spaceId, statementItems("(e.space_id = ? OR e.shared_with = ?) AND $where", spaceId, spaceId, *values))
+
+internal fun Connection.itemsSeenFrom(spaceId: String, items: List<StatementItem>): List<StatementItem> =
+    SharedView(this, spaceId).let { view -> items.map { it.copy(entry = view.of(it.entry)) } }
 
 /** The cards of the others that have something shared with the space. Their names must never leave the server. */
 private fun Connection.cardsOfOthers(spaceId: String): List<Account> = query(
@@ -104,17 +104,11 @@ private fun Connection.cardsOfOthers(spaceId: String): List<Account> = query(
 internal fun Connection.cardsBehind(spaceId: String): List<Account> = cards(spaceId).map { it.first } + cardsOfOthers(spaceId)
 
 /** What the others share from their cards and is due in the month, one item for each card. */
-internal fun Connection.sharedCards(spaceId: String, month: Month): List<SharedCard> {
-    val view = SharedView(this, spaceId)
-    return cardsOfOthers(spaceId).mapNotNull { card ->
-        val items = statementItems(
-            "e.shared_with = ? AND e.account_id = ? AND i.statement_month = ?", spaceId, card.id, month.iso,
-        ).map { it.copy(entry = view.of(it.entry)) }
-        val expected = expectedOnCard(spaceId, card, month)
-        val owner = items.firstOrNull()?.entry?.createdBy ?: expected.firstOrNull()?.createdBy ?: return@mapNotNull null
-        SharedCard(owner, checkNotNull(card.card).toCycle().dueDate(month).iso, items, expected)
-    }.sortedBy { it.dueDate }
-}
+internal fun Connection.sharedCards(spaceId: String, month: Month): List<SharedCard> = cardsOfOthers(spaceId).mapNotNull { card ->
+    val statement = cardStatement(card, month).seenFrom(this, spaceId)
+    val owner = statement.items.firstOrNull()?.entry?.createdBy ?: statement.expected.firstOrNull()?.createdBy ?: return@mapNotNull null
+    SharedCard(owner, checkNotNull(card.card).toCycle().dueDate(month).iso, statement.items, statement.expected)
+}.sortedBy { it.dueDate }
 
 internal fun String.normalized(): String =
     Normalizer.normalize(lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").replace('\u00A0', ' ')

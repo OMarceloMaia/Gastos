@@ -76,7 +76,11 @@ class CardServiceTest {
             assertTrue(view.entries.isEmpty())
             assertEquals(listOf(5000L), view.statements.single().items.map { it.amountCents })
         }
-        assertEquals(listOf(0L, 5000L, 5000L, 0L), (0..3).map { overview.summary("home", december + it).expenseCents })
+        // A bill to pay until someone says it was paid.
+        fun numbers() = runBlocking { (0..3).map { overview.summary("home", december + it).run { expenseCents to pendingExpenseCents } } }
+        assertEquals(listOf(0L to 0L, 0L to 5000L, 0L to 5000L, 0L to 0L), numbers())
+        balances.saveTransfer("home", "ana", id(), payment(5000))
+        assertEquals(listOf(0L to 0L, 5000L to 0L, 0L to 5000L, 0L to 0L), numbers())
     }
 
     @Test
@@ -91,7 +95,8 @@ class CardServiceTest {
         val summary = service.statement("home", card, january).summary
         assertEquals(8000L to 5000L, summary.totalCents to summary.paidCents)
         assertEquals(45000L, balances.balances("home", "2027-01-31").first().balanceCents)
-        assertEquals(8000L, OverviewService(database).summary("home", january).expenseCents)
+        // Only what was paid counts as spent, and the rest is still to pay.
+        assertEquals(5000L to 3000L, OverviewService(database).summary("home", january).run { expenseCents to pendingExpenseCents })
         // The payment stays with its statement.
         assertTrue(ledger.month("home", january).run { transfers.isEmpty() && statements.single().payments.size == 1 })
         assertTrue(balances.balances("home", "2027-01-31").none { it.id == card })
@@ -135,7 +140,21 @@ class CardServiceTest {
         assertEquals(7500L, total(january))
         val overview = OverviewService(database)
         assertEquals(0L, overview.summary("home", december).incomeCents)
-        assertEquals(10000L to 2500L, overview.summary("home", january).let { it.expenseCents to it.incomeCents })
+        fun numbers() = runBlocking { overview.summary("home", january).run { Triple(expenseCents, incomeCents, pendingExpenseCents) } }
+        assertEquals(Triple(0L, 0L, 7500L), numbers())
+        balances.saveTransfer("home", "ana", id(), payment(7500))
+        assertEquals(Triple(10000L, 2500L, 0L), numbers())
+    }
+
+    @Test
+    fun aPartialPaymentIsSplitWithoutLosingCents() {
+        assertEquals(listOf(0L, 0L), paidParts(listOf(500, 700), 0))
+        assertEquals(listOf(500L, 700L), paidParts(listOf(500, 700), 1200))
+        assertEquals(listOf(500L, 700L), paidParts(listOf(500, 700), 9999))
+        val amounts = listOf(3333L, 3333L, 3334L, -1000L, 1L)
+        for (paid in listOf(1L, 777L, 5000L, 9000L)) assertEquals(paid, paidParts(amounts, paid).sum())
+        // Nothing to pay when the refunds are larger.
+        assertEquals(listOf(100L, -300L), paidParts(listOf(100, -300), 0))
     }
 
     @Test

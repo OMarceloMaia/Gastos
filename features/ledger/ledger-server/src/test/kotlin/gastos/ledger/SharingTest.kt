@@ -9,6 +9,7 @@ import gastos.contracts.CategoryLimit
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.RecurringInput
+import gastos.contracts.TransferInput
 import gastos.model.CalendarDate
 import gastos.model.Month
 import gastos.server.ApiFailure
@@ -102,9 +103,9 @@ class SharingTest {
 
         val (january, february) = december.next() to december + 2
         assertEquals(0L to 0L, numbers("home"))
-        assertEquals(3000L to 0L, numbers("home", january))
-        assertEquals(3500L to 0L, numbers("ana", january))
-        assertEquals(5000L to 0L, numbers("home", february))
+        assertEquals(0L to 3000L, numbers("home", january))
+        assertEquals(0L to 3500L, numbers("ana", january))
+        assertEquals(0L to 5000L, numbers("home", february))
 
         val view = ledger.month("home", february)
         assertTrue(view.entries.isEmpty() && view.statements.isEmpty() && view.pending.isEmpty())
@@ -120,6 +121,14 @@ class SharingTest {
         assertEquals(listOf(3000L, 3000L, 3000L, 0L), outlook.months.take(4).map { it.purchasesCents })
         assertEquals(listOf(0L, 2000L, 2000L), outlook.months.take(3).map { it.fixedCents })
         assertEquals(3, outlook.installments.single().remaining)
+
+        // When Ana pays her statement, her part is paid at home too.
+        val payment = TransferInput(3500, "", "2027-01-08", ledger.options("ana").accounts.first { it.card == null }.id, card, january.iso)
+        BalanceService(database).saveTransfer("ana", "ana", id(), payment)
+        assertEquals(3500L to 0L, numbers("ana", january))
+        assertEquals(3000L to 0L, numbers("home", january))
+        assertEquals(0L, ledger.month("home", january).sharedCards.single().unpaidCents)
+        assertEquals(listOf("2027-02-10"), overview.forecast("home", today, 90).sharedCards.map { it.dueDate })
 
         // In a personal space nothing changes.
         assertTrue(ledger.month("ana", february).run { sharedCards.isEmpty() && statements.single().items.single().entry.accountName == "Nubank" })

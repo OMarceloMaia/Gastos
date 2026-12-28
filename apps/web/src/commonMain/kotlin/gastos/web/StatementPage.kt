@@ -88,7 +88,7 @@ fun StatementPage(
         }
     }
     if (summary.remainingCents > 0L) {
-        Button(onClick = { onPayment(StatementPayment.of(summary)) }) { Text("Pagar fatura") }
+        Button(onClick = { onPayment(StatementPayment.of(summary)) }) { Text("Paguei a fatura") }
     }
 
     Text("Compras", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -210,24 +210,28 @@ fun PaymentForm(
                     money.cents, transfer?.description.orEmpty(), day.iso, from, payment.cardId, payment.month.iso,
                 )
                 api.saveTransfer(spaceId, id, input)
-                onDone()
+                if (transfer == null) {
+                    onUndoable("Pagamento registrado") { api.deleteTransfer(spaceId, id) }
+                } else {
+                    onDone()
+                }
             }
         }
     }
 
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Title(if (transfer == null) "Pagar fatura" else "Editar pagamento")
+        Title(if (transfer == null) "Paguei a fatura" else "Editar pagamento")
         TextButton(onClick = onDone) { Text("Cancelar") }
     }
     Text("${payment.cardName}, fatura de ${payment.month.label}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text("O pagamento diminui o saldo da conta. Não conta como gasto de novo, porque as compras já contaram.")
+    Text("O valor sai da conta escolhida, e as compras da fatura passam de Contas a pagar para Gastos.")
     Field("Valor em reais", amount, keyboard = KeyboardType.Decimal, onSubmit = save) { amount = it }
     Text("Sai de", style = MaterialTheme.typography.titleSmall)
     Choices(accounts, accounts.find { it.id == fromId }, { it.name }) { fromId = it.id }
     Field("Data do pagamento", date, onSubmit = save) { date = it }
     RecentDays(platform.today(), date) { date = it }
 
-    SubmitButton(if (transfer == null) "Registrar pagamento" else "Salvar", runner, onClick = save)
+    SubmitButton(if (transfer == null) "Paguei" else "Salvar", runner, onClick = save)
     if (transfer != null) {
         SecondaryAction("Apagar pagamento", runner) {
             api.deleteTransfer(spaceId, transfer.id)
