@@ -15,9 +15,12 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.application
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.route
 import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.launch
 import kotlinx.io.readByteArray
 
 object BackupFeature : ServerFeature {
@@ -29,6 +32,8 @@ object BackupFeature : ServerFeature {
 
     override fun Route.routes(context: ServerContext) {
         val service = BackupService(context)
+        val copies = context.config.copies?.let { CopyService(context.database, CopyStore(it)) }
+        if (copies != null) application.launch { copies.keepCopying() }
 
         // The device tells the date, because the server may be in another time zone.
         get {
@@ -45,11 +50,34 @@ object BackupFeature : ServerFeature {
         }
         post("/restore") {
             val user = call.requireUser(context)
-            val spaces = call.request.queryParameters["spaces"].orEmpty().split(',').filter { it.isNotEmpty() }.toSet()
-            service.restore(user, call.receiveFile(), spaces)
+            service.restore(user, call.receiveFile(), call.chosenSpaces()) { copies?.beforeRestore() }
             call.respond(HttpStatusCode.NoContent)
         }
+        if (copies != null) route("/copies") {
+            get {
+                call.requireUser(context)
+                call.respond(copies.view())
+            }
+            post {
+                call.requireUser(context)
+                call.respond(copies.copyNow())
+            }
+            get("/{name}/preview") {
+                val user = call.requireUser(context)
+                val (copy, file) = copies.find(call.parameters["name"].orEmpty())
+                call.respond(service.previewCopy(user, file, copy.date))
+            }
+            post("/{name}/restore") {
+                val user = call.requireUser(context)
+                val (copy, file) = copies.find(call.parameters["name"].orEmpty())
+                service.restoreCopy(user, file, copy.date, call.chosenSpaces()) { copies.beforeRestore() }
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
     }
+
+    private fun ApplicationCall.chosenSpaces(): Set<String> =
+        request.queryParameters["spaces"].orEmpty().split(',').filter { it.isNotEmpty() }.toSet()
 
     private suspend fun ApplicationCall.receiveFile(): String {
         val bytes = receiveChannel().readRemaining(MAX_BYTES + 1).readByteArray()

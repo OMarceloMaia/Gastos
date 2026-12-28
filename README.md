@@ -13,7 +13,8 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 - **Credit cards:** installments, statements and payments (0.5.0).
 - **New month (0.6.0):** Summary, Forecast and Entries tabs with animated charts, search and filters, a quick entry,
   monthly limits by category and a view of the next twelve months.
-- **Backup (0.7.0):** everything goes to a file and comes back from it, in Settings. There are no automatic backups yet.
+- **Backup (0.7.0):** everything goes to a file and comes back from it, in Settings.
+- **Automatic copies (0.9.0):** the server copies its whole database every day, also to a folder of your choice.
 - **Shared expenses (0.8.0):** a tag shows a personal expense in the Home space too, which gathers what everyone shares.
 - **Bills that vary (0.8.0):** a monthly bill has a planned amount, and each month gets the real one when it arrives.
 
@@ -69,6 +70,8 @@ Open http://localhost:8080. The setup code for the first account is printed in t
   personal space.
 - A backup file holds the spaces that its owner can see, without logins or passwords. A restore replaces whole spaces in a
   single transaction, after checking the entire file. Old files must always open: a new field needs a default value.
+- An automatic copy holds the database of everyone, so the app never offers it for download. Restoring from one reads only the
+  chosen spaces of whoever asks. A copy is only kept after it is read back.
 
 ## Adding a feature
 
@@ -86,7 +89,18 @@ Open http://localhost:8080. The setup code for the first account is printed in t
 | `PORT` | `8080` | Port |
 | `APP_VERSION` | `dev` | Version shown in the app |
 | `SETUP_CODE` | random, printed in the terminal | Authorizes creating the first account |
+| `BACKUP_DIR` | none | Second folder for the automatic copies. Ignored while it does not exist |
+| `TZ` | the one of the system | The copy of the day is made at 3 a.m. in this time zone |
 | `SECURE_COOKIE` | `false` | Set to `true` once all access goes through HTTPS |
+
+## Automatic copies
+
+Every day at 3 a.m., or as soon as the server is on, it writes a copy to `backups`, next to the database, and to `BACKUP_DIR`.
+There is another one before each update that changes the database, and before each restore. It keeps the last seven days, one
+for each of the four weeks before them, and the last three of each other kind.
+
+To bring the whole server back, with the logins, rename a copy to `restaurar.db`, leave it in either folder or next to the
+database, and restart the app. What was there before becomes a copy too.
 
 ## Umbrel
 

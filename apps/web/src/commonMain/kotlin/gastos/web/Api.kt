@@ -10,6 +10,7 @@ import gastos.contracts.BudgetView
 import gastos.contracts.CardOverview
 import gastos.contracts.CategoryInput
 import gastos.contracts.ConfirmInput
+import gastos.contracts.CopiesView
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
 import gastos.contracts.ForecastView
@@ -206,6 +207,22 @@ class Api(private val baseUrl: String) {
     /** Replaces the spaces with what the file has for them. */
     suspend fun restoreBackup(file: String, spaceIds: Collection<String>) {
         postFile("/api/backup/restore?spaces=${spaceIds.joinToString(",")}", file)
+    }
+
+    suspend fun copies(): CopiesView = http.get("$baseUrl/api/backup/copies").orThrow().body()
+
+    suspend fun copyNow(): CopiesView = http.post("$baseUrl/api/backup/copies") {
+        timeout { requestTimeoutMillis = 120_000 }
+    }.orThrow().body()
+
+    suspend fun previewCopy(name: String): BackupPreview = http.get("$baseUrl/api/backup/copies/$name/preview") {
+        timeout { requestTimeoutMillis = 120_000 }
+    }.orThrow().body()
+
+    suspend fun restoreCopy(name: String, spaceIds: Collection<String>) {
+        http.post("$baseUrl/api/backup/copies/$name/restore?spaces=${spaceIds.joinToString(",")}") {
+            timeout { requestTimeoutMillis = 120_000 }
+        }.orThrow()
     }
 
     private suspend fun postFile(path: String, file: String): HttpResponse = http.post("$baseUrl$path") {

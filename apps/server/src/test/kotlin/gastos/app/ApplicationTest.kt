@@ -1,6 +1,7 @@
 package gastos.app
 
 import gastos.server.Config
+import gastos.server.CopyFolders
 import gastos.server.Database
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -221,6 +222,46 @@ class ApplicationTest {
     }
 
     @Test
+    fun aCopyRestoresOnlyTheSpacesOfWhoAsks() = onNewServer(copies = true) { ana, (personal, home) ->
+        val code = post("/api/identity/invitations", "", ana).bodyAsText().substringAfter("\"code\":\"").substringBefore('"')
+        val bia = post("/api/identity/register", """{"code":"$code","username":"bia","name":"Bia","password":"another-long-password"}""", null)
+            .headers[HttpHeaders.SetCookie].orEmpty().substringBefore(';')
+        val hers = get("/api/spaces", bia).ids().first { it != home }
+        suspend fun save(space: String, session: String, cents: Int) {
+            val ids = get("/api/ledger/$space/options", session).ids()
+            put(
+                "/api/ledger/$space/entries/${java.util.UUID.nameUUIDFromBytes(space.toByteArray())}",
+                """{"kind":"EXPENSE","amountCents":$cents,"description":"Pão","date":"2026-12-24","accountId":"${ids[0]}","categoryId":"${ids[2]}"}""",
+                session,
+            )
+        }
+        suspend fun cents(space: String, session: String) = Regex("\"amountCents\":(\\d+)")
+            .find(get("/api/ledger/$space/entries?month=2026-12", session))?.groupValues?.get(1)
+        save(personal, ana, 1000)
+        save(hers, bia, 2000)
+
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/backup/copies").status)
+        assertEquals(HttpStatusCode.Unauthorized, post("/api/backup/copies", "", null).status)
+        val view = post("/api/backup/copies", "", ana).bodyAsText()
+        val name = Regex("gastos-[\\w-]+-manual\\.db").find(view)?.value.orEmpty()
+        assertContains(view, "\"extra\":null")
+        save(personal, ana, 1111)
+        save(hers, bia, 2222)
+
+        val preview = get("/api/backup/copies/$name/preview", ana)
+        assertContains(preview, "1 lançamento")
+        assertFalse(hers in preview)
+        assertEquals(HttpStatusCode.BadRequest, post("/api/backup/copies/$name/restore?spaces=$hers", "", ana).status)
+        assertEquals(HttpStatusCode.Unauthorized, post("/api/backup/copies/$name/restore?spaces=$personal", "", null).status)
+        assertEquals(HttpStatusCode.NotFound, post("/api/backup/copies/gastos-2020-01-01.db/restore?spaces=$personal", "", ana).status)
+        assertEquals("1111" to "2222", cents(personal, ana) to cents(hers, bia))
+
+        assertEquals(HttpStatusCode.NoContent, post("/api/backup/copies/$name/restore?spaces=$personal", "", ana).status)
+        assertEquals("1000" to "2222", cents(personal, ana) to cents(hers, bia))
+        assertContains(get("/api/backup/copies", bia), "BEFORE_RESTORE")
+    }
+
+    @Test
     fun theBrowserKeepsTheWebAppUntilItChanges() {
         val dir = Files.createTempDirectory("web").toFile()
         dir.resolve("index.html").writeText("""<script src="gastos.js"></script>""")
@@ -247,10 +288,15 @@ class ApplicationTest {
     }
 
     /** Runs with one signed in person, and the ids of the personal and the home space. */
-    private fun onNewServer(web: File? = null, block: suspend ApplicationTestBuilder.(session: String, spaces: List<String>) -> Unit) = testApplication {
+    private fun onNewServer(
+        web: File? = null,
+        copies: Boolean = false,
+        block: suspend ApplicationTestBuilder.(session: String, spaces: List<String>) -> Unit,
+    ) = testApplication {
         val dir = Files.createTempDirectory("gastos")
         val database = Database.open(dir.resolve("test.db"), features.associate { it.id to it.migrations })
-        application { gastos(database, Config("test", "abc", secureCookie = false), features, web ?: dir.toFile()) }
+        val folders = CopyFolders(dir.resolve("backups"), null).takeIf { copies }
+        application { gastos(database, Config("test", "abc", secureCookie = false, folders), features, web ?: dir.toFile()) }
         val setup = post("/api/identity/setup", """{"code":"abc","username":"ana","name":"Ana","password":"a-long-password"}""", null)
         val session = assertNotNull(setup.headers[HttpHeaders.SetCookie]).substringBefore(';')
         block(session, get("/api/spaces", session).ids())

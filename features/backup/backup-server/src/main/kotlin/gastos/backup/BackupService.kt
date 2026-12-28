@@ -15,7 +15,9 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.nio.file.Path
 import java.sql.Connection
+import java.sql.SQLException
 
 /** Saves and restores every space that a user can see. */
 class BackupService(private val context: ServerContext) {
@@ -25,15 +27,46 @@ class BackupService(private val context: ServerContext) {
     suspend fun export(user: User, today: CalendarDate): String {
         val spaces = context.spaceAccess.spacesOf(user.id)
         val users = context.household.users()
-        val saved = database.transaction { c ->
-            spaces.map { BackupSpace(it.kind, it.name, backups.mapValues { (_, backup) -> backup.export(c, it.id) }) }
-        }
+        val saved = database.transaction { c -> spaces.map { c.save(it) } }
         return Json.encodeToString(BackupFile(APP, FORMAT, context.config.version, today.iso, users, saved))
     }
 
     /** Checks the whole file, so whoever sees the preview knows that it can be restored. */
-    suspend fun preview(user: User, text: String): BackupPreview {
-        val file = read(text)
+    suspend fun preview(user: User, text: String): BackupPreview = preview(user, read(text))
+
+    /** [beforeChange] runs once the file was read, and before anything changes. */
+    suspend fun restore(user: User, text: String, spaceIds: Set<String>, beforeChange: suspend () -> Unit) =
+        restore(user, read(text), spaceIds, beforeChange)
+
+    /** From a copy of the database, which has the data of everyone, only what this person can see. */
+    suspend fun previewCopy(user: User, copy: Path, date: String): BackupPreview {
+        val preview = preview(user, fromCopy(user, copy, date))
+        if (preview.spaces.all { it.inFile.isEmpty() }) throw ApiFailure(400, "Esta cópia não tem nada dos seus espaços.")
+        return preview
+    }
+
+    suspend fun restoreCopy(user: User, copy: Path, date: String, spaceIds: Set<String>, beforeChange: suspend () -> Unit) =
+        restore(user, fromCopy(user, copy, date), spaceIds, beforeChange)
+
+    private suspend fun fromCopy(user: User, copy: Path, date: String): BackupFile {
+        val spaces = context.spaceAccess.spacesOf(user.id)
+        val saved = try {
+            database.readCopy(copy) { c -> spaces.map { space -> c.save(space) } }
+        } catch (e: IllegalStateException) {
+            println("Could not open the copy: $e")
+            throw tooNew()
+        } catch (e: SQLException) {
+            println("Could not read the copy: $e")
+            throw ApiFailure(400, "Esta cópia está danificada. Escolha outra.")
+        }
+        // It comes from this same server, so the people are the ones of today.
+        return BackupFile(APP, FORMAT, context.config.version, date, context.household.users(), saved)
+    }
+
+    private fun Connection.save(space: Space) =
+        BackupSpace(space.kind, space.name, backups.mapValues { (_, backup) -> backup.export(this, space.id) })
+
+    private suspend fun preview(user: User, file: BackupFile): BackupPreview {
         val targets = targets(user, file)
         return database.transaction { c ->
             BackupPreview(
@@ -44,12 +77,12 @@ class BackupService(private val context: ServerContext) {
     }
 
     /** Replaces the chosen spaces, all of them or none. */
-    suspend fun restore(user: User, text: String, spaceIds: Set<String>) {
-        val file = read(text)
+    private suspend fun restore(user: User, file: BackupFile, spaceIds: Set<String>, beforeChange: suspend () -> Unit) {
         val chosen = targets(user, file).filter { (space, _) -> space.id in spaceIds }
         if (chosen.isEmpty() || chosen.size != spaceIds.size) throw ApiFailure(400, "Escolha o que restaurar")
         val shared = context.spaceAccess.spacesOf(user.id).find { it.kind == SpaceKind.SHARED }?.id
         val userIds = sameUsers(file.users, context.household.users())
+        beforeChange()
         database.transaction { c ->
             chosen.forEach { (space, saved) ->
                 saved.data.forEach { (feature, data) ->

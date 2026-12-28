@@ -13,6 +13,14 @@ class Migration(val version: Int, vararg val statements: String) {
 
 /** Each feature has its own version sequence, so features evolve independently. */
 object Migrator {
+    /** False for a new database, which has nothing to lose. */
+    fun isUpdate(connection: Connection, migrationsByFeature: Map<String, List<Migration>>): Boolean {
+        val exists = connection.query("SELECT 1 FROM sqlite_master WHERE name = 'schema_migration'") { true }.isNotEmpty()
+        if (!exists) return false
+        val applied = connection.query("SELECT COUNT(*) FROM schema_migration") { it.getInt(1) }.single()
+        return applied in 1..<migrationsByFeature.values.sumOf { it.size }
+    }
+
     fun migrate(connection: Connection, migrationsByFeature: Map<String, List<Migration>>) {
         connection.execute(
             """

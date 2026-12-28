@@ -6,6 +6,7 @@ import gastos.contracts.User
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.JsonElement
+import java.nio.file.Path
 import java.sql.Connection
 
 /**
@@ -82,4 +83,13 @@ data class Config(
     val version: String,
     val setupCode: String,
     val secureCookie: Boolean,
+    /** Null turns off the automatic copies. */
+    val copies: CopyFolders? = null,
+)
+
+/** Where the automatic copies of the database go. */
+data class CopyFolders(
+    val main: Path,
+    /** Chosen by whoever runs the server. While it does not exist, nobody chose it. */
+    val extra: Path?,
 )
