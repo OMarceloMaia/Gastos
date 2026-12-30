@@ -64,7 +64,7 @@ class LedgerBackupTest {
         listOf(rent to bank, internet to bank, music to card).forEach { (rule, account) ->
             recurring.saveRule(space, "ana", rule, RecurringInput(input(5000, account).copy(sharedWith = "shared"), 1, varies = true))
         }
-        recurring.confirm(space, "ana", rent, december, ConfirmInput(id(), input(5100)))
+        recurring.confirm(space, "ana", rent, december, ConfirmInput(id(), input(5100).copy(paidOn = "2026-12-22")))
         recurring.skip(space, internet, december)
         recurring.saveBill(space, rent, december.next(), MonthBillInput(5300, "2027-01-22"))
         recurring.endRule(space, internet, Month(2027, 2))
@@ -149,7 +149,7 @@ class LedgerBackupTest {
     @Test
     fun opensAFileFromBeforeTheBills() = runBlocking {
         fill()
-        val old = export().toString().replace(Regex(",\"bills\":\\[[^]]*]"), "").replace("\"version\":3", "\"version\":1")
+        val old = export().toString().replace(Regex(",\"bills\":\\[[^]]*]"), "").replace("\"version\":4", "\"version\":1")
         assertTrue("bills" !in old)
         restore(Json.parseToJsonElement(old))
         assertEquals(5, database.transaction { c -> c.entries("e.space_id = 'home'") }.size)
@@ -187,7 +187,7 @@ class LedgerBackupTest {
             assertEquals(400, assertFailsWith<ApiFailure>(text.take(80)) { LedgerBackup.describe(data) }.status)
             assertEquals(400, assertFailsWith<ApiFailure> { restore(data) }.status)
         }
-        val newer = Json.parseToJsonElement(good.replace("\"version\":3", "\"version\":4"))
+        val newer = Json.parseToJsonElement(good.replace("\"version\":4", "\"version\":5"))
         assertTrue("versão mais nova" in assertFailsWith<ApiFailure> { LedgerBackup.describe(newer) }.message)
         assertEquals(before, rows(database, "home"))
     }

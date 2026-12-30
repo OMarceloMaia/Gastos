@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import gastos.contracts.Account
+import gastos.contracts.AccountBalance
 import gastos.contracts.Category
 import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
@@ -91,6 +92,7 @@ fun EntryForm(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
+    balances: List<AccountBalance>,
     /** The shared space in which an expense can also show up. Null when this is that space. */
     home: Space?,
     mode: FormMode,
@@ -114,6 +116,10 @@ fun EntryForm(
     var description by remember { mutableStateOf(initial?.input?.description ?: started?.description.orEmpty()) }
     var date by remember {
         mutableStateOf((initial?.let { CalendarDate.parse(it.input.date) } ?: platform.today()).format())
+    }
+    var paidOn by remember {
+        val paid = if (mode is FormMode.ConfirmPending) platform.today().iso else initial?.input?.let { it.paidOn ?: it.date }
+        mutableStateOf(paid?.let(CalendarDate::parse)?.format().orEmpty())
     }
     var categoryId by remember { mutableStateOf(initial?.input?.categoryId ?: started?.categoryId) }
     var accountId by remember { mutableStateOf(initial?.input?.accountId ?: started?.accountId ?: options.accounts.firstOrNull()?.id) }
@@ -155,6 +161,13 @@ fun EntryForm(
     val isSplit = frequency == Frequency.INSTALLMENTS
     val count = if (isSplit) installments.toIntOrNull() ?: 0 else 1
 
+    // A bill has the day it is due and the day it was paid. Anything else happens on a single day.
+    val isBill = !onCard && when (mode) {
+        is FormMode.ConfirmPending -> true
+        is FormMode.EditEntry -> with(mode.entry) { this.paidOn != null || isRecurring || this.date > platform.today().iso }
+        else -> false
+    }
+
     // What has a future date waits for the confirmation. A card charges alone, so nothing waits there.
     fun waits(day: CalendarDate) = !onCard && day > platform.today()
 
@@ -179,11 +192,15 @@ fun EntryForm(
     fun submit(send: suspend (EntryInput, CalendarDate) -> Unit) {
         val money = Money.parse(amount)
         val day = CalendarDate.parseTyped(date)
+        val paid = if (isBill) CalendarDate.parseTyped(paidOn) else day
         val account = accountId
         val category = categoryId
         when {
             money == null || money <= Money.ZERO -> runner.error = "Informe um valor, como 25,90"
-            day == null -> runner.error = "Informe a data no formato dia/mês/ano"
+            day == null || paid == null -> runner.error = "Informe a data no formato dia/mês/ano"
+            isBill && paid > platform.today() && paid != day -> {
+                runner.error = "O dia em que você ${if (kind == EntryKind.EXPENSE) "pagou" else "recebeu"} não pode ser no futuro"
+            }
             category == null -> runner.error = "Escolha uma categoria"
             account == null -> runner.error = "Escolha uma conta"
             isSplit && count !in 2..48 -> runner.error = "Informe em quantas parcelas foi a compra, de 2 a 48"
@@ -194,6 +211,7 @@ fun EntryForm(
                     paidInstallments = if (isSplit) paidInstallments.toIntOrNull() ?: 0 else 0,
                     statementMonth = chosenStatement?.iso.takeIf { onCard && !isRule },
                     sharedWith = home?.id.takeIf { isShared && kind == EntryKind.EXPENSE },
+                    paidOn = paid.iso.takeIf { isBill },
                 )
                 send(input, day)
                 onDone()
@@ -249,12 +267,23 @@ fun EntryForm(
     Text("Categoria", style = MaterialTheme.typography.titleSmall)
     Choices(categories, categories.find { it.id == categoryId }, { it.name }) { categoryId = it.id }
     Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
-    Field(if (isRule) "Primeiro vencimento" else "Data", date, onSubmit = save) { date = it }
-    if (!isRule) {
+    Field(
+        when {
+            isRule -> "Primeiro vencimento"
+            isBill -> if (kind == EntryKind.EXPENSE) "Vencimento" else "Data prevista"
+            else -> "Data"
+        },
+        date, onSubmit = save,
+    ) { date = it }
+    if (isBill) {
+        Field(if (kind == EntryKind.EXPENSE) "Pago em" else "Recebido em", paidOn, onSubmit = save) { paidOn = it }
+        RecentDays(platform.today(), paidOn) { paidOn = it }
+        PaidApart(CalendarDate.parseTyped(date), CalendarDate.parseTyped(paidOn), kind)
+    } else if (!isRule) {
         RecentDays(platform.today(), date) { date = it }
     }
     Text("Conta ou cartão", style = MaterialTheme.typography.titleSmall)
-    Choices(accounts, accounts.find { it.id == accountId }, { it.name }) {
+    AccountChoices(accounts, accountId, balances) {
         if (it.id != accountId) chosenStatement = null
         accountId = it.id
     }
@@ -485,6 +514,19 @@ private val Entry.notYetText: String
 
 private suspend fun Api.restoreRecurring(spaceId: String, rule: RecurringRule) =
     saveRecurring(spaceId, rule.id, RecurringInput(rule.entry, rule.intervalMonths, rule.varies))
+
+/** Explains which month gets the entry when the money moves in another one. */
+@Composable
+private fun PaidApart(due: CalendarDate?, paid: CalendarDate?, kind: EntryKind) {
+    if (due == null || paid == null || due.month == paid.month) return
+    val isExpense = kind == EntryKind.EXPENSE
+    Text(
+        "Conta ${if (isExpense) "nos gastos" else "nas receitas"} de ${due.month.name}. " +
+            "O dinheiro ${if (isExpense) "sai da" else "entra na"} conta em ${paid.dayAndMonth}.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
 
 @Composable
 fun RecentDays(today: CalendarDate, typed: String, onSelect: (String) -> Unit) {

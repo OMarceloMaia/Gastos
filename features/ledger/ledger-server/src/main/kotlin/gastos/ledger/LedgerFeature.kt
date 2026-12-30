@@ -207,6 +207,11 @@ object LedgerFeature : ServerFeature {
             )
             """,
         ),
+        Migration(
+            10,
+            // The day the money moved, when it is not occurred_on, which says the month where the entry counts.
+            "ALTER TABLE entry ADD COLUMN paid_on TEXT",
+        ),
     )
 
     override val backup = LedgerBackup
@@ -285,7 +290,8 @@ object LedgerFeature : ServerFeature {
             }
 
             get("/summary") {
-                call.respond(overview.summary(call.updatedSpace(), monthOf(call.request.queryParameters["month"])))
+                val today = dateOf(call.request.queryParameters["today"])
+                call.respond(overview.summary(call.updatedSpace(), monthOf(call.request.queryParameters["month"]), today))
             }
             get("/outlook") { call.respond(outlook.outlook(call.updatedSpace(), dateOf(call.request.queryParameters["today"]))) }
             get("/budget") { call.respond(budgets.budget(call.updatedSpace(), monthOf(call.request.queryParameters["month"]))) }

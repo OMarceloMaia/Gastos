@@ -285,4 +285,88 @@ class OverviewServiceTest {
         save(input(5000))
         assertEquals(5000L to 0, outlooks.outlook("home", today).let { it.months.first().estimateCents to it.estimateMonths })
     }
+
+    @Test
+    fun eachMonthStartsWithWhatThePreviousOneLeft() = runBlocking {
+        createCard()
+        suspend fun balance(month: Month) = service.summary("home", month, today).balance?.run { startCents to endCents }
+        save(input(300000, date = "2026-10-05", kind = EntryKind.INCOME))
+        save(input(120000, date = "2026-11-10"))
+        assertNull(balance(december))
+
+        balances.setBalance("home", bank(), BalanceInput(250000, today.iso))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(500000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
+        recurring.saveRule("home", "ana", id(), RecurringInput(input(10000, date = "2026-12-28"), 1))
+        save(input(60000, onCard = true, installments = 2))
+        // What was forgotten in the past leaves before the current month ends.
+        BillService(database).save("home", "ana", id(), input(5000, date = "2026-11-20"))
+
+        assertNull(balance(Month(2026, 9)))
+        assertEquals(70000L to 370000L, balance(Month(2026, 10)))
+        assertEquals(370000L to 250000L, balance(Month(2026, 11)))
+        assertEquals(250000L to 235000L, balance(december))
+        assertEquals(235000L to 695000L, balance(january))
+        assertEquals(695000L to 1155000L, balance(january.next()))
+        // The last installment was in February.
+        assertEquals(1155000L to 1645000L, balance(january + 2))
+
+        // Paying ahead only changes when the money leaves.
+        pay(30000, january)
+        balances.saveTransfer("home", "ana", id(), TransferInput(30000, "", today.iso, bank(), card, "2027-02"))
+        assertEquals(665000L to 1155000L, balance(january.next()))
+    }
+
+    @Test
+    fun aBillPaidAheadLeavesTodayAndCountsWhenItIsDue() = runBlocking {
+        val rent = id()
+        val salary = id()
+        recurring.saveRule("home", "ana", rent, RecurringInput(input(150000, date = "2027-01-05"), 1))
+        recurring.saveRule("home", "ana", salary, RecurringInput(input(500000, date = "2027-01-05", kind = EntryKind.INCOME), 1))
+        balances.setBalance("home", bank(), BalanceInput(200000, today.iso))
+        suspend fun balance(month: Month) = service.summary("home", month, today).balance?.run { startCents to endCents }
+        suspend fun outlookEnd() = outlooks.outlook("home", today).run { checkNotNull(startCents) + months.first().run { incomeCents - fixedCents } }
+        assertEquals(200000L to 550000L, balance(january))
+        assertEquals(550000L, outlookEnd())
+
+        val payment = input(150000, date = "2027-01-05").copy(paidOn = today.iso)
+        recurring.confirm("home", "ana", rent, january, ConfirmInput(id(), payment))
+        assertEquals(50000L to 50000L, balance(december))
+        assertEquals(50000L to 550000L, balance(january))
+        assertEquals(550000L to 900000L, balance(january.next()))
+        assertEquals(0L, service.summary("home", december).expenseCents)
+        assertEquals(150000L to 0L, service.summary("home", january).run { expenseCents to pendingExpenseCents })
+        assertEquals(listOf(50000L, 550000L), service.forecast("home", today, 30).points.map { it.balanceCents })
+        assertEquals(550000L, outlookEnd())
+
+        // The same goes for what arrives early.
+        val income = input(500000, date = "2027-01-05", kind = EntryKind.INCOME).copy(paidOn = today.iso)
+        recurring.confirm("home", "ana", salary, january, ConfirmInput(id(), income))
+        assertEquals(550000L to 550000L, balance(january))
+        assertEquals(0L to 500000L, service.summary("home", december).incomeCents to service.summary("home", january).incomeCents)
+        assertEquals(550000L, outlookEnd())
+    }
+
+    @Test
+    fun aLateBillStaysInItsMonth() = runBlocking {
+        val bills = BillService(database)
+        balances.setBalance("home", bank(), BalanceInput(100000, today.iso))
+        val late = id()
+        bills.save("home", "ana", late, input(30000, date = "2026-11-20"))
+        bills.confirm("home", "ana", late, input(30000, date = "2026-11-20").copy(paidOn = today.iso))
+        assertEquals(30000L, service.summary("home", Month(2026, 11)).expenseCents)
+        assertEquals(70000L, service.summary("home", december, today).balance?.startCents)
+        assertEquals(today.iso, ledger.month("home", Month(2026, 11)).entries.single().paidOn)
+
+        // The same day is not worth keeping, and a card has its statement.
+        createCard()
+        save(input(1000).copy(paidOn = today.iso))
+        save(input(1000, onCard = true).copy(paidOn = "2026-12-20"))
+        assertEquals(listOf<String?>(null), ledger.month("home", december).entries.map { it.paidOn })
+        assertFailsWith<ApiFailure> { save(input(1000).copy(paidOn = "2026-02-30")) }
+        Unit
+    }
 }
+
+/** For what does not depend on the balance of the accounts. */
+internal suspend fun OverviewService.summary(spaceId: String, month: Month) =
+    summary(spaceId, month, checkNotNull(CalendarDate.parse("2026-12-24")))

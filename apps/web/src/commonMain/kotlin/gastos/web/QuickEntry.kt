@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import gastos.contracts.AccountBalance
 import gastos.contracts.EntryInput
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
@@ -59,6 +60,7 @@ import gastos.model.Money
 fun QuickEntry(
     isOpen: Boolean,
     options: LedgerOptions,
+    balances: List<AccountBalance>,
     home: Space?,
     /** Whether the tag starts on. */
     startsShared: Boolean,
@@ -89,7 +91,7 @@ fun QuickEntry(
                 Modifier.widthIn(max = 480.dp).fillMaxWidth().then(height)
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = {}),
                 RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            ) { QuickEntryForm(options, home, startsShared, today, runner, onSave, onMore, onClose) }
+            ) { QuickEntryForm(options, balances, home, startsShared, today, runner, onSave, onMore, onClose) }
         }
     }
 }
@@ -97,6 +99,7 @@ fun QuickEntry(
 @Composable
 private fun QuickEntryForm(
     options: LedgerOptions,
+    balances: List<AccountBalance>,
     home: Space?,
     /** Whether the tag starts on. */
     startsShared: Boolean,
@@ -162,7 +165,7 @@ private fun QuickEntryForm(
         Choices(categories, categories.find { it.id == categoryId }, { it.name }) { categoryId = it.id }
         Field("Descrição (opcional)", description, onSubmit = save) { description = it.take(120) }
         Text("Conta ou cartão", style = MaterialTheme.typography.titleSmall)
-        Choices(options.accounts, options.accounts.find { it.id == accountId }, { it.name }) { accountId = it.id }
+        AccountChoices(options.accounts, accountId, balances) { accountId = it.id }
         options.accounts.find { it.id == accountId }?.let { statementFor(it, today.iso) }?.let { statement ->
             Text(
                 "Entra na fatura de ${statement.name}, que fica em Contas a pagar até você pagar.",

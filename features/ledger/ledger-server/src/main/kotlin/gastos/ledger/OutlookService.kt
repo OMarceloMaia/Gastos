@@ -23,9 +23,9 @@ class OutlookService(private val database: Database) {
         val usual = c.usualSpending(spaceId, current, onCard = false)
         val usualOnCards = c.usualSpending(spaceId, current, onCard = true)
         OutlookView(
-            // A statement paid ahead still counts in its month, so its payment cannot count before.
+            // What is paid ahead still counts in its month, so its payment cannot count before.
             startCents = c.projection(spaceId, today, current.day(current.length)).run {
-                balanceCents?.plus(changes.values.sum())?.plus(c.paidAhead(spaceId, current))
+                balanceCents?.plus(changes.values.sum())?.plus(c.statementsPaidAhead(spaceId, current))?.plus(c.entriesPaidApart(spaceId, current.next()))
             },
             estimateMonths = maxOf(usual.months, usualOnCards.months),
             months = (1..MONTHS).map { current + it }.map { month ->
@@ -103,9 +103,19 @@ class OutlookService(private val database: Database) {
         }
     }
 
-    private fun Connection.paidAhead(spaceId: String, current: Month): Long = transfers(
+    private fun Connection.statementsPaidAhead(spaceId: String, current: Month): Long = transfers(
         "t.space_id = ? AND t.statement_month > ? AND t.occurred_on < ?", spaceId, current.iso, current.next().iso,
     ).sumOf { it.amountCents }
+
+    /** Takes out what moved before the month but counts from it on, and puts in what is the other way around. */
+    private fun Connection.entriesPaidApart(spaceId: String, next: Month): Long = query(
+        """
+        SELECT COALESCE(SUM((CASE kind WHEN 'INCOME' THEN amount_cents ELSE -amount_cents END)
+            * (CASE WHEN paid_on < ? THEN -1 ELSE 1 END)), 0)
+        FROM entry WHERE space_id = ? AND deleted_at IS NULL AND paid_on IS NOT NULL AND (paid_on < ?) <> (occurred_on < ?)
+        """,
+        next.day(1).iso, spaceId, next.day(1).iso, next.day(1).iso,
+    ) { it.getLong(1) }.single()
 
     private class Usual(val cents: Long, val months: Int)
 

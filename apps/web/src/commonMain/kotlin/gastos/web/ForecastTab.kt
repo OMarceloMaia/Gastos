@@ -99,7 +99,7 @@ fun ForecastPanel(forecast: ForecastView, days: Int, today: CalendarDate, onAcco
     val low = Money(abs(lowest.second)).format()
 
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        BigNumber("Nas contas hoje", balance, Modifier.weight(1f))
+        BigNumber("Saldo atual", balance, Modifier.weight(1f))
         LinkText("Ver contas", onAccounts)
     }
     Text(

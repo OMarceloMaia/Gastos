@@ -608,6 +608,9 @@ private fun EntryRow(entry: Entry, today: CalendarDate, onClick: () -> Unit) {
             entry.statementMonth?.let(Month::parse)?.let { month ->
                 "fatura ${month.shortName}" + if (month.year == today.month.year) "" else " ${month.year}"
             },
+            entry.paidOn?.let(CalendarDate::parse)?.let {
+                "${if (entry.kind == EntryKind.INCOME) "recebido" else "pago"} em ${it.day} ${it.month.shortName}"
+            },
             viewer.name(entry.createdBy),
         ),
         sharedWith = entry.sharedWith,

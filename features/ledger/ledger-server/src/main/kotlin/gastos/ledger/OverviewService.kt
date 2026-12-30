@@ -18,7 +18,7 @@ import java.sql.Connection
 /** Reads that combine entries, recurring rules, balances and cards. Callers must check access to the space first. */
 class OverviewService(private val database: Database) {
 
-    suspend fun summary(spaceId: String, month: Month): SummaryView = database.transaction { c ->
+    suspend fun summary(spaceId: String, month: Month, today: CalendarDate): SummaryView = database.transaction { c ->
         val first = month + -(SUMMARY_MONTHS - 1)
         val months = (0 until SUMMARY_MONTHS).map { first + it }
         val expenses = c.accruedExpenses(spaceId, first, month)
@@ -36,6 +36,7 @@ class OverviewService(private val database: Database) {
             previousDailyCents = expenses.byDay(month.previous()),
             categories = c.categorySummaries(spaceId, month, months, expenses, pending),
             months = months.map { each -> MonthTotal(each.iso, expenses.filter { it.date.month == each }.sumOf { it.paidCents }) },
+            balance = c.monthBalance(spaceId, month, today),
         )
     }
 

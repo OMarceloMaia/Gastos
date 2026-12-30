@@ -46,6 +46,8 @@ data class EntryInput(
     val statementMonth: String? = null,
     /** The shared space in which this expense also shows up. Null keeps it private. */
     val sharedWith: String? = null,
+    /** The day the money moved, when it is not [date]. A bill counts in the month it is due, even when paid before or after. */
+    val paidOn: String? = null,
 )
 
 /** In a shared space, the account of what comes from another space is empty. */
@@ -69,6 +71,8 @@ data class Entry(
     /** What this entry confirmed, when it came from a recurring rule such as rent. */
     val recurrence: Recurrence? = null,
     val sharedWith: String? = null,
+    /** Null when the money moved on [date], and on a card. */
+    val paidOn: String? = null,
 ) {
     val isRecurring: Boolean get() = recurrence != null
 }
@@ -251,6 +255,17 @@ data class SummaryView(
     val categories: List<CategorySummary>,
     /** This month and the five before it, oldest first. */
     val months: List<MonthTotal>,
+    /** Null when no balance was informed, before the first entry and in a shared space. */
+    val balance: MonthBalance?,
+)
+
+/** What the accounts have when a month starts and when it ends. The end of a month is the start of the next one. */
+@Serializable
+data class MonthBalance(
+    /** In the current month it is the balance of today. */
+    val startCents: Long,
+    /** From the current month on, it counts what is already recorded or planned, without any estimate. */
+    val endCents: Long,
 )
 
 @Serializable

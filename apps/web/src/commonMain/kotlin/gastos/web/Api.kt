@@ -105,8 +105,8 @@ class Api(private val baseUrl: String) {
     suspend fun month(spaceId: String, month: Month): MonthView =
         http.get("$baseUrl/api/ledger/$spaceId/entries?month=${month.iso}").orThrow().body()
 
-    suspend fun summary(spaceId: String, month: Month): SummaryView =
-        http.get("$baseUrl/api/ledger/$spaceId/summary?month=${month.iso}").orThrow().body()
+    suspend fun summary(spaceId: String, month: Month, today: CalendarDate): SummaryView =
+        http.get("$baseUrl/api/ledger/$spaceId/summary?month=${month.iso}&today=${today.iso}").orThrow().body()
 
     suspend fun forecast(spaceId: String, today: CalendarDate, days: Int): ForecastView =
         http.get("$baseUrl/api/ledger/$spaceId/forecast?today=${today.iso}&days=$days").orThrow().body()

@@ -54,6 +54,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import gastos.contracts.Account
+import gastos.contracts.AccountBalance
 import gastos.model.Money
 import kotlin.math.roundToInt
 import kotlin.uuid.ExperimentalUuidApi
@@ -220,6 +222,17 @@ fun <T> Choices(options: List<T>, selected: T?, label: (T) -> String, onSelect: 
             FilterChip(selected = option == selected, onClick = { onSelect(option) }, label = { Text(label(option)) })
         }
     }
+}
+
+/** A choice among accounts, with what each one has today. A card has no balance, and neither has an account nobody informed. */
+@Composable
+fun AccountChoices(accounts: List<Account>, selectedId: String?, balances: List<AccountBalance>, onSelect: (Account) -> Unit) {
+    val cents = balances.associate { it.id to it.balanceCents }
+    Choices(
+        accounts, accounts.find { it.id == selectedId },
+        { account -> cents[account.id]?.let { "${account.name} · ${Money(it).formatPlain()}" } ?: account.name },
+        onSelect,
+    )
 }
 
 /** Runs one action at a time and keeps its error message for the screen to show. */

@@ -40,6 +40,7 @@ import gastos.contracts.AccountBalance
 import gastos.contracts.ConfirmInput
 import gastos.contracts.Entry
 import gastos.contracts.EntryInput
+import gastos.contracts.EntryKind
 import gastos.contracts.ForecastView
 import gastos.contracts.HouseholdUser
 import gastos.contracts.LedgerOptions
@@ -140,7 +141,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
             loaded = coroutineScope {
                 val options = async { api.options(space) }
                 val view = async { api.month(space, month) }
-                val summary = async { api.summary(space, month) }
+                val summary = async { api.summary(space, month, today) }
                 val forecast = async { api.forecast(space, today, days) }
                 val outlook = async { api.outlook(space, today) }
                 val ownOptions = if (personal.id == space) options else async { api.options(personal.id) }
@@ -206,13 +207,15 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
         runner.run {
             try {
                 val target = pending.spaceId
-                val entry = api.complete(pending).entry
+                // The money moves now, but it counts in the month of the bill.
+                val entry = api.complete(pending).entry.copy(paidOn = platform.today().iso)
+                val message = pending.confirmedText(due, platform.today().month)
                 if (pending.repeats) {
                     api.confirmRecurring(target, pending.id, due, ConfirmInput(id, entry))
-                    offerUndo("Lançamento confirmado") { api.deleteEntry(target, id) }
+                    offerUndo(message) { api.deleteEntry(target, id) }
                 } else {
                     api.confirmBill(target, pending.id, entry)
-                    offerUndo("Lançamento confirmado") { api.saveBill(target, pending.id, entry) }
+                    offerUndo(message) { api.saveBill(target, pending.id, entry) }
                 }
             } finally {
                 // Also after an error, because someone else may have confirmed it first.
@@ -288,9 +291,10 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                             val data = shownView.data
                                             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(20.dp)) {
                                                 when (shownView.tab) {
-                                                    MonthTab.SUMMARY -> SummaryPanel(data.summary, data.month, platform.today(), isWide) {
-                                                        page = Page.BudgetPage(data.month)
-                                                    }
+                                                    MonthTab.SUMMARY -> SummaryPanel(
+                                                        data.summary, data.forecast, data.own.balances, data.month, platform.today(), isWide,
+                                                        onAccounts = forecastActions.onAccounts,
+                                                    ) { page = Page.BudgetPage(data.month) }
                                                     MonthTab.FORECAST -> if (shownView.span == ForecastSpan.YEAR) {
                                                         OutlookPanel(data.outlook, outlookMonth, isWide) { outlookMonth = it }
                                                     } else {
@@ -374,7 +378,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 Modifier.align(Alignment.BottomCenter),
                             )
                             QuickEntry(
-                                isEntering, current.own.options, home, startsShared = current.spaceId == home?.id,
+                                isEntering, current.own.options, current.own.balances, home, startsShared = current.spaceId == home?.id,
                                 platform.today(), isWide, quickRunner,
                                 onSave = { id, input ->
                                     quickRunner.run {
@@ -411,6 +415,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                                 spaceName = if (isOwn) current.own.name else space?.name.orEmpty(),
                                 spaceId = if (isOwn) current.own.id else current.spaceId,
                                 options = if (isOwn) current.own.options else current.options,
+                                balances = if (isOwn) current.own.balances else emptyList(),
                                 home = home.takeIf { isOwn },
                                 mode = shown.mode,
                                 onDone = { goTo(shown.back) },
@@ -426,7 +431,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     is Page.TransferPage -> if (current != null) {
                         PageColumn {
                             TransferForm(
-                                api, platform, current.own.name, current.own.id, current.own.options, shown.transfer,
+                                api, platform, current.own.name, current.own.id, current.own.options, current.own.balances, shown.transfer,
                                 onDone = { goTo(shown.back) },
                                 onUndoable = { message, undo ->
                                     goTo(shown.back)
@@ -477,7 +482,7 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
                     is Page.PaymentPage -> if (current != null) {
                         PageColumn {
                             PaymentForm(
-                                api, platform, current.own.id, current.own.options, shown.payment,
+                                api, platform, current.own.id, current.own.options, current.own.balances, shown.payment,
                                 onDone = { goTo(shown.back) },
                                 onUndoable = { message, undo ->
                                     goTo(shown.back)
@@ -520,13 +525,19 @@ fun LedgerScreen(api: Api, platform: Platform, user: User, onLoggedOut: () -> Un
 }
 
 fun Entry.toInput() = EntryInput(
-    kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth, sharedWith,
+    kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth, sharedWith, paidOn,
 )
 
 /** Where a purchase goes when nobody chooses the statement. Null when the account is not a card. */
 fun statementFor(account: Account, date: String): Month? {
     val card = account.card ?: return null
     return CalendarDate.parse(date)?.let(CardCycle(card.closingDay, card.dueDay)::statementFor)
+}
+
+private fun PendingEntry.confirmedText(due: Month, current: Month): String {
+    val isIncome = entry.kind == EntryKind.INCOME
+    val done = if (isIncome) "Recebido hoje" else "Pago hoje"
+    return if (due == current) done else "$done. Entra ${if (isIncome) "nas receitas" else "nos gastos"} de ${due.name}"
 }
 
 private val PendingEntry.dueMonth: Month? get() = CalendarDate.parse(entry.date)?.month

@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import gastos.contracts.Account
+import gastos.contracts.AccountBalance
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
 import gastos.contracts.Transfer
@@ -30,6 +31,7 @@ fun TransferForm(
     spaceName: String,
     spaceId: String,
     options: LedgerOptions,
+    balances: List<AccountBalance>,
     transfer: Transfer?,
     onDone: () -> Unit,
     onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
@@ -92,13 +94,13 @@ fun TransferForm(
 
     Field("Valor em reais", amount, keyboard = KeyboardType.Decimal) { amount = it }
     Text("Sai de", style = MaterialTheme.typography.titleSmall)
-    Choices(accounts, accounts.find { it.id == fromId }, { it.name }) {
+    AccountChoices(accounts, fromId, balances) {
         fromId = it.id
         // With only two accounts, the other one is the obvious destination.
         if (accounts.size == 2) toId = accounts.first { other -> other.id != it.id }.id
     }
     Text("Entra em", style = MaterialTheme.typography.titleSmall)
-    Choices(accounts, accounts.find { it.id == toId }, { it.name }) {
+    AccountChoices(accounts, toId, balances) {
         toId = it.id
         if (accounts.size == 2) fromId = accounts.first { other -> other.id != it.id }.id
     }

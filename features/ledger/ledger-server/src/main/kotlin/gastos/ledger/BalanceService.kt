@@ -107,7 +107,7 @@ internal fun Connection.movements(accountId: String, date: String): Long = query
     """
     SELECT
         (SELECT COALESCE(SUM(CASE kind WHEN 'INCOME' THEN amount_cents ELSE -amount_cents END), 0)
-            FROM entry WHERE account_id = ? AND occurred_on <= ? AND deleted_at IS NULL)
+            FROM entry WHERE account_id = ? AND $MOVED_ON <= ? AND deleted_at IS NULL)
         + (SELECT COALESCE(SUM(CASE WHEN to_account_id = ? THEN amount_cents ELSE -amount_cents END), 0)
             FROM transfer WHERE (from_account_id = ? OR to_account_id = ?) AND occurred_on <= ? AND deleted_at IS NULL)
     """,

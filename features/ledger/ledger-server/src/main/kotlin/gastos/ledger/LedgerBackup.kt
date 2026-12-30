@@ -27,8 +27,8 @@ import java.time.Instant
  * meaning. A new one needs a default value, for the files that do not have it, and a new [VERSION].
  */
 object LedgerBackup : SpaceBackup {
-    /** 2 added the bills, and 3 what is shared and the amounts that vary. */
-    private const val VERSION = 3
+    /** 2 added the bills, 3 what is shared and the amounts that vary, and 4 the day a bill was paid. */
+    private const val VERSION = 4
 
     override fun export(connection: Connection, spaceId: String): JsonElement =
         Json.encodeToJsonElement(connection.read(spaceId))
@@ -109,6 +109,7 @@ object LedgerBackup : SpaceBackup {
             checkEntry(entry.toInput())
             require(!entry.shared || entry.kind == EntryKind.EXPENSE)
             require((entry.statementMonth != null) == accountsById.getValue(entry.accountId).isCard)
+            require(entry.paidOn == null || entry.statementMonth == null)
             Instant.parse(entry.createdAt)
             Instant.parse(entry.updatedAt)
         }
@@ -173,7 +174,7 @@ object LedgerBackup : SpaceBackup {
                 it.getString("occurred_on"), it.getString("account_id"), it.getString("category_id"),
                 it.getString("created_by"), it.getString("created_at"), it.getString("updated_at"),
                 it.getInt("installments"), it.getInt("paid_installments"), it.getString("statement_month"),
-                it.getString("shared_with") != null,
+                it.getString("shared_with") != null, it.getString("paid_on"),
             )
         },
         transfers = query("SELECT * FROM transfer WHERE space_id = ? AND deleted_at IS NULL ORDER BY occurred_on, created_at, id", spaceId) {
@@ -263,12 +264,12 @@ object LedgerBackup : SpaceBackup {
             execute(
                 """
                 INSERT INTO entry (id, space_id, kind, amount_cents, description, occurred_on, account_id, category_id,
-                    installments, paid_installments, statement_month, shared_with, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    installments, paid_installments, statement_month, shared_with, paid_on, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 it.id, spaceId, it.kind.name, it.amountCents, it.description, it.date, it.accountId, it.categoryId,
                 it.installments, it.paidInstallments, it.statementMonth, sharedSpaceId.takeIf { _ -> it.shared },
-                userId(it.createdBy), it.createdAt, it.updatedAt,
+                it.paidOn, userId(it.createdBy), it.createdAt, it.updatedAt,
             )
             it.statementMonth?.let(Month::parse)?.let { month -> addInstallments(it.id, it.toInput(), month) }
         }
@@ -341,6 +342,7 @@ object LedgerBackup : SpaceBackup {
 
     private fun SavedEntry.toInput() = EntryInput(
         kind, amountCents, description, date, accountId, categoryId, installments, paidInstallments, statementMonth,
+        paidOn = paidOn,
     )
 
     @Serializable
@@ -393,6 +395,7 @@ object LedgerBackup : SpaceBackup {
         val paidInstallments: Int = 0,
         val statementMonth: String? = null,
         val shared: Boolean = false,
+        val paidOn: String? = null,
     )
 
     @Serializable

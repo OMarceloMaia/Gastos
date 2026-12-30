@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import gastos.contracts.Account
+import gastos.contracts.AccountBalance
 import gastos.contracts.Entry
 import gastos.contracts.EntryKind
 import gastos.contracts.LedgerOptions
@@ -180,6 +181,7 @@ fun PaymentForm(
     platform: Platform,
     spaceId: String,
     options: LedgerOptions,
+    balances: List<AccountBalance>,
     payment: StatementPayment,
     onDone: () -> Unit,
     onUndoable: (message: String, undo: suspend () -> Unit) -> Unit,
@@ -227,7 +229,7 @@ fun PaymentForm(
     Text("O valor sai da conta escolhida, e as compras da fatura passam de Contas a pagar para Gastos.")
     Field("Valor em reais", amount, keyboard = KeyboardType.Decimal, onSubmit = save) { amount = it }
     Text("Sai de", style = MaterialTheme.typography.titleSmall)
-    Choices(accounts, accounts.find { it.id == fromId }, { it.name }) { fromId = it.id }
+    AccountChoices(accounts, fromId, balances) { fromId = it.id }
     Field("Data do pagamento", date, onSubmit = save) { date = it }
     RecentDays(platform.today(), date) { date = it }
 

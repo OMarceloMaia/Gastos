@@ -115,7 +115,7 @@ class ApplicationTest {
         )
 
         assertContains(
-            client.get("/api/ledger/$space/summary?month=2026-12") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
+            client.get("/api/ledger/$space/summary?month=2026-12&today=2026-12-24") { header(HttpHeaders.Cookie, session) }.bodyAsText(),
             "\"expenseCents\":6990",
         )
         assertEquals(
@@ -123,7 +123,7 @@ class ApplicationTest {
             put("/api/ledger/$space/budget?from=2026-12", """{"limits":[{"categoryId":"${ids[2]}","limitCents":50000}]}"""),
         )
         for ((path, expected) in listOf(
-            "summary?month=2027-01" to "\"limitCents\":50000",
+            "summary?month=2027-01&today=2026-12-24" to "\"limitCents\":50000",
             "budget?month=2026-12" to "\"limitCents\":50000",
             "outlook?today=2026-12-24" to "\"month\":\"2027-12\"",
         )) {
@@ -173,7 +173,7 @@ class ApplicationTest {
         }
         onNewServer { session, spaces ->
             val (personal, home) = spaces
-            suspend fun expenses(space: String) = get("/api/ledger/$space/summary?month=2026-12", session).substringAfter("\"expenseCents\":").substringBefore(',')
+            suspend fun expenses(space: String) = get("/api/ledger/$space/summary?month=2026-12&today=2026-12-24", session).substringAfter("\"expenseCents\":").substringBefore(',')
             val preview = post("/api/backup/preview", file, session).bodyAsText()
             assertContains(preview, "\"createdOn\":\"2026-12-25\"")
             assertContains(preview, "1 lançamento")

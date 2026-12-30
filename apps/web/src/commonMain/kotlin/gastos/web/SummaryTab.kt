@@ -1,5 +1,6 @@
 package gastos.web
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,10 +18,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import gastos.contracts.AccountBalance
 import gastos.contracts.CategorySummary
+import gastos.contracts.EntryKind
+import gastos.contracts.ForecastView
 import gastos.contracts.SummaryView
 import gastos.model.CalendarDate
 import gastos.model.Money
@@ -51,21 +58,82 @@ private class BudgetStatus(summary: SummaryView, month: Month, today: CalendarDa
 }
 
 @Composable
-fun SummaryPanel(summary: SummaryView, month: Month, today: CalendarDate, isWide: Boolean, onBudget: () -> Unit) {
+fun SummaryPanel(
+    summary: SummaryView,
+    /** Always from today on, whatever the month is. */
+    forecast: ForecastView,
+    balances: List<AccountBalance>,
+    month: Month,
+    today: CalendarDate,
+    isWide: Boolean,
+    onAccounts: () -> Unit,
+    onBudget: () -> Unit,
+) {
     val budget = BudgetStatus(summary, month, today)
     TwoColumns(
         isWide,
         first = {
+            if (!LocalViewer.current.isShared) BalanceStrip(summary, forecast, balances, month, today, onAccounts)
             BigNumber("Gastos em ${month.name}", summary.expenseCents)
             if (budget.exists) {
                 BudgetMeter(budget)
             } else {
                 LinkText("Definir um limite por mês", onBudget)
             }
-            Figures(summary, budget, isWide)
+            Figures(summary, budget)
         },
         second = { SpendingChart(summary, month, today, budget.limitCents.takeIf { budget.exists && budget.outsideCents == 0L }) },
     )
+}
+
+/** What the accounts have when the month starts and when it ends, or today in the current one. */
+@Composable
+private fun BalanceStrip(
+    summary: SummaryView,
+    forecast: ForecastView,
+    balances: List<AccountBalance>,
+    month: Month,
+    today: CalendarDate,
+    onAccounts: () -> Unit,
+) {
+    val balance = summary.balance
+    val isCurrent = month == today.month
+    // Before the first entry there is nothing to say.
+    if (balance == null && !isCurrent) return
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClickLabel = "Ver contas", role = Role.Button, onClick = onAccounts).padding(16.dp, 14.dp),
+        Arrangement.spacedBy(8.dp),
+    ) {
+        if (balance == null) {
+            Text("Toque para informar o saldo das contas", style = MaterialTheme.typography.bodyMedium)
+            return@Column
+        }
+        val (start, end) = when {
+            isCurrent -> "Saldo atual" to "No fim do mês"
+            month < today.month -> "Começou com" to "Terminou com"
+            else -> "Começa com" to "Termina com"
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+            Figure(start, balance.startCents, Modifier.weight(1f))
+            Figure(end, balance.endCents, Modifier.weight(1f))
+        }
+        val missing = balances.count { it.balanceCents == null && !it.archived }
+        if (missing > 0) SmallText("Falta o saldo de $missing ${if (missing == 1) "conta" else "contas"}")
+        if (summary.incomeCents > 0 && summary.pendingIncomeCents > 0) {
+            SmallText("Inclui ${Money(summary.pendingIncomeCents).format()} que você ainda vai receber")
+        }
+        val late = if (isCurrent) forecast.lateCents(month) else 0L
+        if (late > 0) SmallText("Com ${Money(late).format()} em atraso de outros meses")
+    }
+}
+
+/** What is late since the months before, which the figures of the current one do not show. */
+private fun ForecastView.lateCents(month: Month): Long {
+    val first = month.day(1).iso
+    return pending.filter { it.entry.date < first }
+        .sumOf { if (it.entry.kind == EntryKind.INCOME) -it.entry.amountCents else it.entry.amountCents } +
+        statements.filter { it.dueDate < first }.sumOf { it.totalCents - it.paidCents }
 }
 
 @Composable
@@ -86,16 +154,19 @@ private fun BudgetMeter(budget: BudgetStatus) {
 }
 
 @Composable
-private fun Figures(summary: SummaryView, budget: BudgetStatus, isWide: Boolean) {
-    val expected = summary.incomeCents + summary.pendingIncomeCents - summary.expenseCents - summary.pendingExpenseCents
+private fun Figures(summary: SummaryView, budget: BudgetStatus) {
     val isShared = LocalViewer.current.isShared
     val figures = buildList {
         if (budget.exists) {
             add(budget.perDayCents?.let { "Livre por dia" to it } ?: ((if (budget.leftCents < 0) "Passou" else "Sobrou") to abs(budget.leftCents)))
         }
-        if (!isShared && (isWide || !budget.exists)) add("Receitas" to summary.incomeCents)
+        if (!isShared) {
+            // The balance strip already counts what did not come in yet, so it has to show up here too.
+            val onlyExpected = summary.incomeCents == 0L && summary.pendingIncomeCents > 0
+            add(if (onlyExpected) "A receber" to summary.pendingIncomeCents else "Receitas" to summary.incomeCents)
+        }
         add("Contas a pagar" to summary.pendingExpenseCents)
-        add(if (isShared) "Total do mês" to summary.expenseCents + summary.pendingExpenseCents else "Saldo previsto" to expected)
+        if (isShared) add("Total do mês" to summary.expenseCents + summary.pendingExpenseCents)
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         figures.forEach { (label, cents) -> Figure(label, cents, Modifier.weight(1f)) }
@@ -262,7 +333,7 @@ private fun FlowSection(summary: SummaryView) {
         addAll(named)
         if (rest > 0) add(Flow("Outras", rest))
         if (summary.pendingExpenseCents > 0) add(Flow("Contas a pagar", summary.pendingExpenseCents))
-        if (income > out) add(Flow("Sobra", income - out, isMain = true))
+        if (income > out) add(Flow("Sobra da renda", income - out, isMain = true))
     }
     Section(
         if (income >= out) "Para onde vai a renda" else "Para onde foi o dinheiro",

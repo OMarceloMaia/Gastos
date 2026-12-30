@@ -141,7 +141,7 @@ private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -
     val start = outlook.startCents
     if (start == null) {
         Section(
-            "Saldo no fim de cada mês", "Informe o saldo das contas para ver esta linha",
+            "Saldo no fim de cada mês, com a estimativa", "Informe o saldo das contas para ver esta linha",
             action = { LinkText("Recorrentes", onRecurring) },
         ) { LinkText("Informar saldo", onAccounts) }
         return
@@ -151,7 +151,7 @@ private fun BalanceByMonth(outlook: OutlookView, selected: Int, onAccounts: () -
     val balance = balances[selected]
     val month = outlook.months[selected].date
     Section(
-        "Saldo no fim de cada mês", "${Money(balance).format()} no fim de ${month.label}",
+        "Saldo no fim de cada mês, com a estimativa", "${Money(balance).format()} no fim de ${month.label}",
         isAlert = balance < 0,
         action = { LinkText("Recorrentes", onRecurring) },
     ) {

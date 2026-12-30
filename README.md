@@ -17,6 +17,9 @@ Code, comments and commits are in English. Text shown to the user is in Portugue
 - **Automatic copies (0.9.0):** the server copies its whole database every day, also to a folder of your choice.
 - **Shared expenses (0.8.0):** a tag shows a personal expense in the Home space too, which gathers what everyone shares.
 - **Bills that vary (0.8.0):** a monthly bill has a planned amount, and each month gets the real one when it arrives.
+- **Balance at hand (0.10.0):** the Summary shows what the accounts have today and when each month ends, and
+  choosing an account shows its balance. A bill paid ahead or late counts in the month it is due, and its money
+  moves on the day of the payment.
 
 ## Running locally (Windows)
 
